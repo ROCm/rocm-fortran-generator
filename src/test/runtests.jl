@@ -1135,6 +1135,49 @@ overlong_fortran_lines(s::AbstractString) =
         @test (comm.ftype, comm.suffix) == ("type(c_ptr)", "(*)")
         @test fdecl(comm.ftype, comm.suffix, comm.name) == "type(c_ptr) :: comm(*)"
         @test !is_buffer(comm)
+        # A nullable array (a count query, or no dependencies): the _opt module
+        # procedure takes an OPTIONAL array and passes c_loc of its first element, so
+        # a caller omits it for NULL and c_null_ptr does not compile in its place.
+        write(joinpath(d, "zn.toml"), """
+            format = 1
+            [zz_get_nodes]
+            nodes = ["handle-array", "nullable"]
+            [zz_capture]
+            deps = ["handle-array", "nullable"]
+            edges = ["struct-array", "nullable"]
+            [zz_exec]
+            out = ["by-reference", "nullable"]
+            """)
+        fn = [FuncInfo("zz_get_nodes", "integer(c_int)", false,
+                       [ArgInfo("nodes", "type(c_ptr)", "", false),
+                        ArgInfo("num", "type(c_ptr)", ", value", false)]),
+              FuncInfo("zz_capture", "integer(c_int)", false,
+                       [ArgInfo("deps", "type(c_ptr)", "", false),
+                        ArgInfo("edges", "type(zz_edge)", "", false),
+                        ArgInfo("n", "integer(c_size_t)", ", value", false)]),
+              FuncInfo("zz_exec", "integer(c_int)", false,
+                       [ArgInfo("out", "type(c_ptr)", ", value", false)])]
+        zn = load_metadata(joinpath(d, "zn.toml"))
+        withenv("ROCM_FORTRAN_STRICT" => "1") do
+            @test check_metadata_applies(fn, zn) === nothing
+        end
+        out = Dict(f.name => f for f in apply_arg_overrides(fn, zn))
+        @test out["zz_get_nodes"].args[1].suffix == "(*), optional"
+        @test out["zz_capture"].args[2].suffix == "(*), optional"
+        @test out["zz_exec"].args[1].suffix == ", optional"
+        nometa = LibMeta()
+        @test all(wants_opt(out[n], nometa) for n in ("zz_get_nodes", "zz_capture", "zz_exec"))
+        io = IOBuffer(); emit_generic(io, out["zz_capture"], nometa); s = String(take!(io))
+        @test occursin("type(c_ptr),value :: deps", s) && occursin("type(c_ptr),value :: edges", s)
+        @test occursin("module procedure zz_capture_opt", s) && !occursin("optional", s)
+        io = IOBuffer(); emit_typed_body(io, [out["zz_capture"], out["zz_exec"]], nometa)
+        s = String(take!(io))
+        @test occursin("      type(c_ptr),optional,target :: deps(*)\n", s)
+        @test occursin("      type(zz_edge),optional,target :: edges(*)\n", s)
+        @test occursin("if (present(deps)) deps__p = c_loc(deps(1))", s)
+        @test occursin("if (present(edges)) edges__p = c_loc(edges(1))", s)
+        @test occursin("      type(c_ptr),optional,target :: out\n", s)
+        @test occursin("if (present(out)) out__p = c_loc(out)\n", s)
     end
 
     @testset "clang_args.jl (config-driven)" begin
@@ -1506,7 +1549,6 @@ overlong_fortran_lines(s::AbstractString) =
                     "format = 1\n[\"*\"]\nx = \"nullable\"\n",                      # not a function name
                     "format = 1\n[f]\nx = [\"by-value\", \"nullable\"]\n",         # nullable would be ignored
                     "format = 1\n[f]\nx = [\"function-pointer\", \"1d\"]\n",       # takes no other value
-                    "format = 1\n[f]\nx = [\"struct-array\", \"nullable\"]\n",
                     "format = 1\n[f]\nx = [\"scalar-host\", \"1d\"]\n",            # a rank is a buffer's
                     "format = 1\n[f]\nx = [\"always-c-ptr\", \"2d\"]\n",
                     "format = 1\n[f]\nx = [\"scalar-device\", \"nullable\"]\n",    # no form takes it typed

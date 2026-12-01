@@ -107,7 +107,11 @@ list of values that answer different questions:
     1d, 2d, 3d             that rank
     any-rank               the array forms take it at rank 0 to 3 (an FFT's data)
   Adjustments:
-    nullable               the C API accepts NULL: OPTIONAL in Fortran
+    nullable               the C API accepts NULL: OPTIONAL in Fortran. It also
+                           goes with struct-array, handle-array and by-reference,
+                           for an array the C API accepts as NULL (omitting it
+                           passes NULL, and c_null_ptr in its place does not
+                           compile, rather than passing a non-NULL address)
     always-c-ptr           a buffer that stays type(c_ptr) in the array forms too
                            (not for scalars, whose array forms have a _devptr twin)
     devptr                 a buffer the _devptr twins take as type(c_ptr): one a
@@ -221,8 +225,11 @@ function load_metadata(path::String) :: Metadata
       "always-c-ptr" in vals && any(in(SCALAR_VALUES), vals) &&
         bad("$(at) $(key) = $(repr(v)): always-c-ptr applies to buffers; a scalar's array forms already have a _devptr twin taking it as type(c_ptr)")
       # The values below would be ignored, or would change another argument's forms.
+      # An array (struct-array, handle-array, by-reference) may also be nullable.
       i = findfirst(in(ALONE_VALUES), vals)
-      length(vals) > 1 && i !== nothing &&
+      nullable_array = length(vals) == 2 && "nullable" in vals &&
+                       any(in(("struct-array", "handle-array", "by-reference")), vals)
+      length(vals) > 1 && i !== nothing && !nullable_array &&
         bad("$(at) $(key) = $(repr(v)): $(vals[i]) takes no other value")
       any(in(("1d", "2d", "3d")), vals) && any(x -> x in SCALAR_VALUES || x == "always-c-ptr", vals) &&
         bad("$(at) $(key) = $(repr(v)): a rank applies to a data buffer in the array forms")
@@ -346,6 +353,9 @@ wants_fullrank(f::FuncInfo, meta::LibMeta) = native_maxrank(f, meta) == 1
 #                     (see wants_opt).
 #   struct-array      pointer to an emitted derived type is an array, `type(T) :: x(*)`.
 #   handle-array      pointer to an opaque handle is an array, `type(c_ptr) :: x(*)`.
+#                     With nullable too, the suffix is "(*), optional": the bind(C)
+#                     specific takes type(c_ptr),value, the module procedures an
+#                     OPTIONAL assumed-size array.
 #   by-reference      an array of pointers stays `type(c_ptr)` by reference
 #                     (rocfft_execute).
 function apply_arg_overrides(funcs::Vector{FuncInfo}, md::Metadata) :: Vector{FuncInfo}
@@ -363,13 +373,14 @@ function apply_arg_overrides(funcs::Vector{FuncInfo}, md::Metadata) :: Vector{Fu
     function override(a)
       a.name in p && return ArgInfo(a.name, "type(c_funptr)", ", value", a.is_string)
       if a.name in b
-        a.ftype == "type(c_ptr)" && a.suffix == ", value" && return ArgInfo(a.name, a.ftype, "", a.is_string)
+        a.ftype == "type(c_ptr)" && a.suffix == ", value" &&
+          return ArgInfo(a.name, a.ftype, a.name in o ? ", optional" : "", a.is_string)
         push!(rejected, "$(f.name) $(a.name) (by-reference: not an array of pointers)")
       end
       a.name in v && return ArgInfo(a.name, a.ftype, ", value", a.is_string)
       if a.name in r
         startswith(a.ftype, "type(") && a.suffix == "" &&
-          return ArgInfo(a.name, a.ftype, "(*)", a.is_string)
+          return ArgInfo(a.name, a.ftype, a.name in o ? "(*), optional" : "(*)", a.is_string)
         push!(rejected, "$(f.name) $(a.name) (struct-array or handle-array: not a pointer to a struct or a handle)")
       end
       if a.name in o
@@ -588,7 +599,8 @@ function value_misfit(x, a::ArgInfo, vals)
   elseif startswith(x, "scalar-")
     ptr_to_value || return "not a pointer to a value"
   elseif x == "nullable"
-    (a.suffix == "" || (ptr_to_value && any(startswith("scalar-"), vals))) ||
+    (a.suffix == "" || (ptr_to_value && any(startswith("scalar-"), vals)) ||
+     ("by-reference" in vals && a.ftype == "type(c_ptr)" && a.suffix == ", value")) ||
       return "not a pointer to one value or struct"
   elseif x == "struct-array"
     (startswith(a.ftype, "type(") && a.ftype != "type(c_ptr)" && a.suffix == "") ||

@@ -8,6 +8,9 @@
 # <function>` shows what applies.
 
 format = 1
+# nullable:
+#   callbackData holds one pointer per GPU of the plan, or is NULL when the callback
+#   needs no data: a caller omits it rather than passing c_null_ptr.
 # scalar-host:
 #   workSize stays a scalar, which is right for a plan on one GPU. On a plan spread
 #   over several GPUs (hipfftXtSetGPUs), hipFFT writes one work size per GPU: such a
@@ -18,6 +21,9 @@ workSize = "scalar-host"
 
 [hipfftXtMakePlanMany]
 workSize = "scalar-host"
+
+[hipfftXtSetCallback]
+callbackData = ["handle-array", "nullable"]
 
 # hipfftMp.h's routines exist only in a hipFFT built with HIPFFT_MPI_ENABLE, which the
 # ROCm packages are not: a wrapper that calls one leaves an undefined symbol in a

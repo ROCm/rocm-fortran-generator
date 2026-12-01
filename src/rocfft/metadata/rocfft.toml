@@ -17,10 +17,12 @@ format = 1
 buffer_len_bytes = "scalar-host"
 
 # The buffer arrays are on the host and hold one pointer per buffer: by
-# reference, a caller passes one device pointer variable, or c_null_ptr.
+# reference, a caller passes one device pointer variable. out_buffer is NULL for
+# an in-place transform: a caller omits it (c_null_ptr would arrive as its own
+# non-NULL address).
 [rocfft_execute]
 in_buffer = "by-reference"
-out_buffer = "by-reference"
+out_buffer = ["by-reference", "nullable"]
 
 [rocfft_execution_info_set_load_callback]
 cb_functions = "by-value"
