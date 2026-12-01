@@ -98,6 +98,10 @@ wants_typed(f, meta)  = !isempty(setdiff(scalar_ptr_args(f, meta), devonly_args(
 # takes type(c_ptr),value and the _opt module procedure takes an OPTIONAL dummy and
 # passes c_loc of it or c_null_ptr.
 is_opt_arg(a::ArgInfo) = occursin("optional", a.suffix)
+# A nullable array (struct-array or handle-array with nullable): OPTIONAL and
+# assumed-size, passed as c_loc of its first element (c_loc of an assumed-size
+# array is not allowed).
+is_opt_array(a::ArgInfo) = startswith(a.suffix, "(*)") && is_opt_arg(a)
 opt_ref_args(f::FuncInfo, meta::LibMeta) =
   Set{String}(a.name for a in f.args if is_opt_arg(a) && !(a.name in scalar_ptr_args(f, meta)))
 # _opt and the bind(C) specific take the same actuals, so the latter leaves the
@@ -322,7 +326,7 @@ function emit_rank_wrapper(io, f::FuncInfo, meta::LibMeta, rank::Int = 0;
     elseif a.name in typedargs
       println(io, "      $(a.ftype),$(is_opt_arg(a) ? "optional," : "")target :: $(a.name)")
     elseif a.name in optref
-      println(io, "      $(a.ftype),optional,target :: $(a.name)")
+      println(io, "      $(a.ftype),optional,target :: $(a.name)$(is_opt_array(a) ? "(*)" : "")")
     elseif a.name in asptr
       println(io, "      type(c_ptr),value :: $(a.name)")
     elseif is_buffer(a) && (typed || is_cptr_passthrough(f, a, meta))
@@ -349,9 +353,10 @@ function emit_rank_wrapper(io, f::FuncInfo, meta::LibMeta, rank::Int = 0;
   opts = [a.name for a in f.args if (a.name in typedargs && is_opt_arg(a)) || a.name in optref]
   for n in opts; println(io, "      type(c_ptr) :: $(n)__p"); end
   println(io, "      !")
+  optarrays = Set{String}(a.name for a in f.args if is_opt_array(a))
   for n in opts
     println(io, "      $(n)__p = c_null_ptr")
-    println(io, "      if (present($(n))) $(n)__p = c_loc($(n))")
+    println(io, "      if (present($(n))) $(n)__p = c_loc($(n)$(n in optarrays ? "(1)" : ""))")
   end
   callargs = join((a.name in opts ? "$(a.name)__p" :
                    (a.name in typedargs || a.name in strargs) ? "c_loc($(a.name))" :
