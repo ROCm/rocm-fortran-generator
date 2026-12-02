@@ -47,16 +47,18 @@ end
 
 # With no guard defined the rank wrappers are preprocessed away (only the _typed
 # bodies remain), so they are only checked by the guarded configurations.
-configs = [String[],
-           ["-DUSE_ASSUMED_SHAPE"],
-           ["-DUSE_ASSUMED_SHAPE", "-DUSE_ASSUMED_RANK"]]
+# Each tier at its standard: Fortran 2003 without a guard, 2008 for
+# assumed-shape, 2018 for assumed-rank.
+configs = [(String[], "f2003"),
+           (["-DUSE_ASSUMED_SHAPE"], "f2008"),
+           (["-DUSE_ASSUMED_SHAPE", "-DUSE_ASSUMED_RANK"], "f2018")]
 
 @testset "generated Fortran compiles (gfortran -fsyntax-only)" begin
     cd(out) do
-        for defs in configs
-            label = isempty(defs) ? "(no guards)" : join(defs, " ")
+        for (defs, std) in configs
+            label = (isempty(defs) ? "(no guards)" : join(defs, " ")) * " -std=$std"
             # Standard 132-column limit, truncation promoted to an error.
-            run(`gfortran -cpp $defs -Werror=line-truncation -fsyntax-only $(MINI_F90)`)
+            run(`gfortran -cpp $defs -std=$std -Werror=line-truncation -fsyntax-only $(MINI_F90)`)
             @test true   # run() throws on a nonzero exit
             @info "gfortran -fsyntax-only OK: $(MINI_F90)  $label"
             foreach(rm, filter(endswith(".mod"), readdir()))   # next config recompiles
