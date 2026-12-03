@@ -105,6 +105,9 @@ prefetchLocs = "struct-array"
 [hipDrvMemDiscardBatchAsync]
 dptrs = "handle-array"
 
+[hipDrvPointerGetAttributes]
+data = "handle-array"
+
 [hipEventElapsedTime]
 ms = "scalar-host"
 
@@ -298,6 +301,9 @@ desc_list = "struct-array"
 [hipMemPrefetchBatchAsync]
 dev_ptrs = "handle-array"
 prefetch_locs = "struct-array"
+
+[hipMemRangeGetAttributes]
+data = "handle-array"
 
 [hipMemSetAccess]
 desc = "struct-array"
