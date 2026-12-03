@@ -40,7 +40,7 @@ Every shell script prints its options with `-h`.
 
 `gen.sh` writes one module per library, named after the library (`use hip`, `use rocblas`),
 with its enums, types and, when the library has a status type, a `<lib>Check` routine,
-into `fortran/rocm-systems/<lib>/` (HIP, ROCTx) and `fortran/rocm-libraries/<lib>/` (the math libraries).
+into `fortran/rocm-systems/<lib>/` (HIP, ROCTx, RCCL) and `fortran/rocm-libraries/<lib>/` (the math libraries).
 Upstream, they are committed as `bindings/fortran/<lib>/<lib>.F90` in rocm-systems and
 `bindings/fortran/<proj>/<lib>.F90` in rocm-libraries (`--overwrite` copies them there).
 `fortran/.provenance` records the libraries generated, the headers read (installed ROCm or checkouts),
@@ -71,7 +71,7 @@ julia --project=src src/generate_all.jl /opt/rocm/include <output-dir>
 |---|---|---|
 | `ROCM_FORTRAN_ARRAY_INTERFACES` | `all` (default), `assumed-shape`, `assumed-rank`, `none` | `all` emits both array-overload tiers behind `#ifdef USE_ASSUMED_SHAPE` / `USE_ASSUMED_RANK`; the other values keep one tier, unguarded |
 | `ROCM_INCLUDE` | a header directory | `gen.sh` only: the installed ROCm headers to read (default `/opt/rocm/include`), unless `ROCM_SYSTEMS` is set |
-| `ROCM_SYSTEMS` | a rocm-systems checkout | generate HIP and ROCTx from it |
+| `ROCM_SYSTEMS` | a rocm-systems checkout | generate HIP, ROCTx and RCCL from it |
 | `ROCM_LIBRARIES` | a rocm-libraries checkout | generate the math libraries from it |
 | `ROCM_FORTRAN_OUT` | a directory | `gen.sh` only: where to generate (default `fortran/`) |
 
@@ -80,7 +80,7 @@ The checkouts select the libraries and where their headers come from:
 | Set | Generated | Headers |
 |---|---|---|
 | neither | all | the installed ROCm |
-| `ROCM_SYSTEMS` | HIP, ROCTx | the rocm-systems checkout only |
+| `ROCM_SYSTEMS` | HIP, ROCTx, RCCL | the rocm-systems checkout only |
 | `ROCM_LIBRARIES` | the math libraries | the rocm-libraries checkout; only the HIP headers from the installed ROCm |
 | both | all | the two checkouts only |
 
@@ -114,6 +114,7 @@ Run from this repository:
 |---|---|---|
 | HIP | `ROCM_SYSTEMS=<rocm-systems> ./gen.sh --overwrite hip` | `bindings/fortran/hip/hip.F90` |
 | ROCTx | `ROCM_SYSTEMS=<rocm-systems> ./gen.sh --overwrite roctx` | `bindings/fortran/roctx/roctx.F90` |
+| RCCL | `ROCM_SYSTEMS=<rocm-systems> ./gen.sh --overwrite rccl` | `bindings/fortran/rccl/rccl.F90` |
 | rocBLAS | `ROCM_LIBRARIES=<rocm-libraries> ./gen.sh --overwrite rocblas` | `bindings/fortran/rocblas/rocblas.F90` |
 | hipBLAS | `ROCM_LIBRARIES=<rocm-libraries> ./gen.sh --overwrite hipblas` | `bindings/fortran/hipblas/hipblas.F90` |
 | rocSOLVER | `ROCM_LIBRARIES=<rocm-libraries> ./gen.sh --overwrite rocsolver` | `bindings/fortran/rocsolver/rocsolver.F90` |
