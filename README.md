@@ -379,7 +379,7 @@ Without an answer, the generator goes by the C declaration, as above.
 
 | Value | Meaning | Example |
 |---|---|---|
-| `nullable` | the C API accepts NULL: `optional` in the forms that take Fortran variables | rocSPARSE's `p_error` |
+| `nullable` | the C API accepts NULL: `optional` in the forms that take Fortran variables, for one value, one struct or an array (`struct-array`, `handle-array`) | rocSPARSE's `p_error`, a HIP graph node's dependencies |
 | `always-c-ptr` | a buffer that stays `type(c_ptr)` in the array forms too; not for scalars, whose array forms already have a `_devptr` twin | a buffer that may be NULL (`ipiv`) |
 | `devptr` | a buffer the `_devptr` twins take as `type(c_ptr)`, as hipfort does: one a caller may hold as a device pointer | a result or an info per batch entry |
 
@@ -411,9 +411,9 @@ Every function with a data buffer gets them otherwise.
 - A malformed file stops the generation: an unknown value, two answers to one question,
   a function named twice, entries without `format = 1`,
   and values that make no sense together, since one of them would be ignored:
-  `by-value`, `by-reference`, `function-pointer`, `struct-array`, `handle-array` and `any-rank` take no other value;
+  `by-value`, `by-reference`, `function-pointer` and `any-rank` take no other value, and `struct-array` and `handle-array` none but `nullable`;
   a rank (`1d`, `2d`, `3d`) or `always-c-ptr` does not go with a scalar, and a rank does not go with `always-c-ptr`;
-  `nullable` goes with nothing but `scalar-host` or `scalar-pointer-mode`;
+  `nullable` goes with nothing but `scalar-host`, `scalar-pointer-mode`, `struct-array` or `handle-array`;
   `devptr` goes with nothing but a data buffer (`buffer`, or no kind) and a rank `1d`, `2d` or `3d`.
   So does a brace with fewer than two alternatives (`x{a}`), which a shell would keep as written.
   Errors name the table as written, braces included.
@@ -427,7 +427,7 @@ Every function with a data buffer gets them otherwise.
   a `scalar-*` on what is not a pointer to a value, `struct-array` on what is not a pointer to a struct, `handle-array` on what is not a pointer to a handle,
   `by-reference` on what is not an array of pointers, `by-value` on what is already passed by value,
   `function-pointer` on what is not a `void*`,
-  `nullable` on what is not a pointer to one value or struct (a data buffer, a by-value argument, a `void*`;
+  `nullable` on what is not a pointer to one value, one struct or an array of them (a data buffer, a by-value argument, a `void*`;
   on a typed pointer, `nullable` comes with its `scalar-*` value, even one a default would give).
 - A `scalar-device` argument of a function with a batch count (`batch_count`, `batchCount`, `batchSize`):
   the C signature cannot tell one value from one per batch entry, and the second is what such a routine writes.
