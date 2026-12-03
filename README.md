@@ -24,7 +24,7 @@ by the CI of those repositories and by their maintainers, instead of being writt
 - the ROCm headers, to generate bindings: an installed ROCm (`/opt/rocm/include` by default),
   or checkouts of rocm-systems and/or rocm-libraries; tested with ROCm 7.14, 10.0 and 10.1
   and with the `develop` branches of the two repositories
-- a Fortran compiler, to compile them (gfortran 9 or later, or amdflang)
+- a Fortran compiler, to compile them (amdflang or gfortran)
 
 ## Quick start
 
@@ -97,9 +97,12 @@ In CI, each repository generates its own modules from its own checkout:
 ```bash
 # rocm-systems: no ROCm installation needed
 ROCM_SYSTEMS=<rocm-systems checkout> ./gen.sh
-# rocm-libraries: HIP from an installed ROCm (ROCM_INCLUDE, default /opt/rocm/include)
-ROCM_LIBRARIES=<rocm-libraries checkout> ./gen.sh
+# rocm-libraries: HIP from a checkout of rocm-systems' develop branch, the libraries named
+ROCM_LIBRARIES=<rocm-libraries checkout> ROCM_SYSTEMS=<rocm-systems checkout> ./gen.sh rocblas
 ```
+
+The rocm-libraries check only needs HIP's headers from rocm-systems, so a sparse checkout of
+`projects/hip/include/`, `projects/hip/VERSION` and `projects/clr/hipamd/include/` is enough.
 
 A runner needs Julia, for example `curl -fsSL https://install.julialang.org | sh -s -- --yes`.
 The first run downloads about 2 GB of dependencies (libclang), so cache `~/.julia` between runs.
@@ -474,6 +477,7 @@ bash src/test/gen_sh.sh                         # gen.sh's options and checks, n
 
 ./gen.sh                                        # the checks below need fortran/
 bash check_mods.sh                              # the generated modules compile, under each array setting
+FC=amdflang bash check_mods.sh                  # ... with amdflang (gfortran by default, held to each tier's standard)
 bash check_compilers.sh                         # ... with every installed Fortran compiler
 
 bash tests/run_all.sh                           # end-to-end tests, run on an AMD GPU

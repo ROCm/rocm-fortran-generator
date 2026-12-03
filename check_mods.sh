@@ -30,16 +30,18 @@ set -euo pipefail
 
 usage_spec() { cat <<'SPEC'
 name:  check_mods.sh
-brief: compile the generated Fortran modules with gfortran to verify they are valid
+brief: compile the generated Fortran modules with gfortran or amdflang to verify they are valid
 usage: bash check_mods.sh [--mod]
 flag:  --mod | keep the .mod files, all in the first source directory (fortran/rocm-systems/hip/), instead of a throwaway dir
+env:   FC | gfortran | the Fortran compiler: gfortran or amdflang
 env:   ROCM_FORTRAN_DIR | - | compile this directory instead of fortran/rocm-systems/ and fortran/rocm-libraries/ (e.g. an out-of-tree generation)
 exit:  0 | every module compiled
 exit:  1 | a module failed, or fortran/ has not been generated yet
 exit:  2 | unknown flag
-note:  Targets Fortran 2018 and does not link against ROCm. Every module is compiled
-note:  three times: with neither array-interface macro, with USE_ASSUMED_SHAPE and
-note:  with USE_ASSUMED_RANK, so both tiers of array overloads are checked.
+note:  Does not link against ROCm. Every module is compiled three times, with neither
+note:  array-interface macro, with USE_ASSUMED_SHAPE and with USE_ASSUMED_RANK, so both
+note:  tiers of array overloads are checked. With gfortran, each configuration is held
+note:  to its standard (-std=f2003, f2008 and f2018). amdflang accepts only -std=f2018.
 note:  For the other compilers, see check_compilers.sh.
 SPEC
 }
@@ -63,6 +65,20 @@ fi
 
 fort_scan_srcdirs "${ROOTS[@]}" || die_need_gen "No Fortran sources under: ${ROOTS[*]}"
 
+FC="${FC:-gfortran}"
+# gfortran holds each array tier to its standard: Fortran 2003 without a macro,
+# 2008 for assumed-shape, 2018 for assumed-rank. amdflang accepts only -std=f2018.
+tier_std() {
+  case "$(basename "$FC")" in
+    gfortran*)
+      case "$1" in
+        *ASSUMED_RANK*)  echo f2018 ;;
+        *ASSUMED_SHAPE*) echo f2008 ;;
+        *)               echo f2003 ;;
+      esac ;;
+    *) echo f2018 ;;
+  esac
+}
 make_tmpdir
 MODDIR="$TMP"; $WRITE_MOD && MODDIR="${FORT_SRCDIRS[0]}"
 
@@ -73,8 +89,9 @@ echo "${#FORT_SRCDIRS[@]} source dirs"
 fails=0
 for guard in -DUSE_ASSUMED_SHAPE=1 -DUSE_ASSUMED_RANK=1 ""; do
   echo ""
-  echo "== ${guard:-no array-interface macro}"
-  fort_session --fc gfortran --flags "-std=f2018 -cpp $guard" \
+  std=$(tier_std "$guard")
+  echo "== ${guard:-no array-interface macro} (-std=$std)"
+  fort_session --fc "$FC" --flags "-std=$std -cpp $guard" \
                --moddir "$MODDIR" --objdir "$TMP" --errdir "$TMP"
   fort_build_tree || true   # the summary below is the report, not the exit status
   echo "${guard:-no macro}: $FORT_PASS passed, $FORT_FAIL failed"
