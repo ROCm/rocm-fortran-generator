@@ -35,11 +35,6 @@ include("../common/blas_generics.jl")
 # (explain_metadata.jl).
 function main(run = run_library_generator)
   run(@__DIR__;
-    # The rocblas/ subdir too, for its internal/ headers.
-    argshook = function (args, include_dir, hdrs)
-      rocblas_subdir = dirname(hdrs[1])
-      rocblas_subdir != include_dir && push!(args, "-I$(rocblas_subdir)")
-    end,
     blas_aux_hooks(:snake, "rocblas_status_success")...)
 end
 
