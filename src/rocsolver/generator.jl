@@ -58,17 +58,14 @@ end
 # (explain_metadata.jl).
 function main(run = run_library_generator)
   run(@__DIR__;
-    # <rocblas/rocblas.h> and rocBLAS's internal/ headers, from the installed
-    # include dir or the sibling project of a rocm-libraries checkout.
+    # <rocblas/rocblas.h>, from the installed include dir or the sibling project
+    # of a rocm-libraries checkout.
     argshook = function (args, include_dir, hdrs)
       rocblas_include = resolve_rocblas_include(include_dir)
       @info "rocblas include: $rocblas_include"
       push!(args, "-I$(rocblas_include)")
       link = rocblas_link_dir(rocblas_include)
       link === nothing || push!(args, "-I$(link)")
-      for d in (joinpath(rocblas_include, "rocblas", "internal"), joinpath(rocblas_include, "internal"))
-        isdir(d) && push!(args, "-I$(d)")
-      end
     end)
 end
 

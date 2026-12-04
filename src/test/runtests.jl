@@ -1182,7 +1182,6 @@ overlong_fortran_lines(s::AbstractString) =
         @test "-DMYDEF=1" in args
         @test "-include" in args && "stddef.h" in args
         @test "-DFEATLIB_WITH_FOO" in args                    # auto feature -D
-        @test "-DFEATLIB_EXPORT=" in args
 
         # find_headers: <subdir>/<file> (installed, nested) then <file> (flat monorepo)
         inc = joinpath(fx, "verlib", "library", "include")

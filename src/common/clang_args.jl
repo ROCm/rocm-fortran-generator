@@ -346,11 +346,6 @@ function make_clang_args(cfg::Dict, base_dir::String) :: Vector{String}
 
   push!(args, "-D__HIP_PLATFORM_AMD__=1")
 
-  libname = cfg["general"]["name"]
-  push!(args, "-D$(uppercase(libname))_EXPORT=")
-  push!(args, "-DROCBLAS_EXPORT=")
-  push!(args, "-DROCSOLVER_EXPORT=")
-
   # C23, for the `[[deprecated]]` enumerator attributes of newer headers (rocSPARSE):
   # libclang 16 (Julia 1.11) rejects them in its default C mode.
   push!(args, "-x", "c", "-std=gnu2x")
