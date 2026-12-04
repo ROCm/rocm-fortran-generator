@@ -29,9 +29,6 @@ skip_function_prefixes = [
   "rocsolver_get_matrix",
 ]
 
-[headers]
-file = "rocsolver.h"
-
 [clang]
 defines = []
 extra_include_dirs = []

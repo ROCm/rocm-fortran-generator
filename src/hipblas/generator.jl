@@ -36,7 +36,6 @@ include("../common/blas_generics.jl")
 function main(run = run_library_generator)
   run(@__DIR__;
     argshook = function (args, include_dir, hdrs)
-      push!(args, "-I$(dirname(hdrs[1]))")
       # <hipblas-common/hipblas-common.h> is a separate project in the monorepo.
       mono_common = abspath(joinpath(include_dir, "..", "..", "..",
                                      "hipblas-common", "library", "include"))
