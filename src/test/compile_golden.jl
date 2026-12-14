@@ -24,9 +24,13 @@
 ###############################################################################
 
 # Syntax-check the generated Fortran: regenerate the mini fixture and run
-# `gfortran -fsyntax-only` on its module under each guard configuration.
+# `-fsyntax-only` on its module under each guard configuration.
 #
 # Run:  julia --project=src src/test/compile_golden.jl      (needs gfortran on PATH)
+#       FC=amdflang julia --project=src src/test/compile_golden.jl
+#
+# FC is gfortran by default. amdflang accepts only -std=f2018, which it gets for
+# every tier, as in check_mods.sh: only gfortran checks the standard of each tier.
 
 using Test
 
@@ -53,14 +57,19 @@ configs = [(String[], "f2003"),
            (["-DUSE_ASSUMED_SHAPE"], "f2008"),
            (["-DUSE_ASSUMED_SHAPE", "-DUSE_ASSUMED_RANK"], "f2018")]
 
-@testset "generated Fortran compiles (gfortran -fsyntax-only)" begin
+const FC = get(ENV, "FC", "gfortran")
+const GNU = startswith(basename(FC), "gfortran")
+
+@testset "generated Fortran compiles ($(basename(FC)) -fsyntax-only)" begin
     cd(out) do
         for (defs, std) in configs
+            std = GNU ? std : "f2018"
             label = (isempty(defs) ? "(no guards)" : join(defs, " ")) * " -std=$std"
-            # Standard 132-column limit, truncation promoted to an error.
-            run(`gfortran -cpp $defs -std=$std -Werror=line-truncation -fsyntax-only $(MINI_F90)`)
+            # gfortran: standard 132-column limit, truncation promoted to an error.
+            flags = GNU ? ["-Werror=line-truncation"] : String[]
+            run(`$FC -cpp $defs -std=$std $flags -fsyntax-only $(MINI_F90)`)
             @test true   # run() throws on a nonzero exit
-            @info "gfortran -fsyntax-only OK: $(MINI_F90)  $label"
+            @info "$(basename(FC)) -fsyntax-only OK: $(MINI_F90)  $label"
             foreach(rm, filter(endswith(".mod"), readdir()))   # next config recompiles
         end
     end
