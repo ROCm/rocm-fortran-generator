@@ -282,6 +282,13 @@ dsts = "handle-array"
 srcs = "handle-array"
 attrs = "struct-array"
 
+[hipExtMemcpyBatchAsync]
+dsts = "handle-array"
+srcs = "handle-array"
+waits = ["struct-array", "nullable"]
+signals = ["struct-array", "nullable"]
+attrs = "struct-array"
+
 [hipMemDiscardAndPrefetchBatchAsync]
 dptrs = "handle-array"
 prefetchLocs = "struct-array"
