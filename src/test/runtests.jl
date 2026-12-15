@@ -432,6 +432,13 @@ overlong_fortran_lines(s::AbstractString) =
         @test any(l -> endswith(l, "..."), ls)
         @test any(l -> strip(l) == "integer(c_int) :: f", ls)
         @test !any(l -> occursin("!<", l), ls)
+        # A code span longer than a line keeps its closing backtick.
+        io = IOBuffer()
+        emit_type_decls(io, [StructInfo("span_t", [FieldInfo("g", "integer(c_int)", "", "Set to `" * "y"^150 * "` here")], String[])])
+        ls = split(String(take!(io)), '\n')
+        @test all(l -> length(l) <= 128, ls)
+        @test any(l -> endswith(l, "...`"), ls)
+        @test all(l -> iseven(count(==('`'), l)), ls)
     end
 
     @testset "hip runtime families (memory families / auxiliary)" begin

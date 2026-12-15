@@ -199,16 +199,24 @@ function emit_enum_decls(io, enums::Vector{EnumInfo},
   end
 end
 
+# `w` cut to `n` characters with "...". A code span keeps both delimiters, so the
+# shortened `span...` is still one code span.
+function shorten_doc_word(w::AbstractString, n::Int) :: String
+  d = startswith(w, "``") ? "``" : startswith(w, "`") ? "`" : ""
+  isempty(d) && return first(w, n - 3) * "..."
+  return d * first(chop(w; head = length(d), tail = 0), n - 3 - 2 * length(d)) * "..." * d
+end
+
 # A field comment as !> lines of at most `maxcol` columns. Backtick code spans stay
 # whole, as in the docstrings (a span split across lines confuses Doxygen), and a
-# word longer than a line is cut with "...".
+# word longer than a line is cut with "...", inside its backticks for a code span.
 function field_doc_lines(indent::String, doc::AbstractString; maxcol::Int = 128) :: Vector{String}
   prefix = indent * "!>"
   room   = maxcol - length(prefix) - 1
   out    = String[]
   cur    = prefix
   for m in eachmatch(r"``.*?``[.,;:!?]*|`[^`]*`[.,;:!?]*|\S+", doc)
-    w = length(m.match) > room ? first(m.match, room - 3) * "..." : String(m.match)
+    w = length(m.match) > room ? shorten_doc_word(m.match, room) : String(m.match)
     if cur != prefix && length(cur) + 1 + length(w) > maxcol
       push!(out, cur); cur = prefix
     end
