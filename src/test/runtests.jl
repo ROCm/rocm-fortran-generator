@@ -420,6 +420,18 @@ overlong_fortran_lines(s::AbstractString) =
         s = String(take!(io))
         @test occursin("type, bind(c) :: hipDeviceArch_t", s)
         @test occursin("integer(c_int) :: hasGlobalInt32Atomics", s)
+
+        # A field comment too long for its line goes above the field as !> lines, each
+        # at most 128 columns, with backtick code spans whole and an overlong word cut.
+        long = "Maximum size in bytes available for this access. "^4 * "See `a code span` and " * "x"^150
+        io = IOBuffer()
+        emit_type_decls(io, [StructInfo("wrap_t", [FieldInfo("f", "integer(c_int)", "", long)], String[])])
+        ls = split(String(take!(io)), '\n')
+        @test all(l -> length(l) <= 128, ls)
+        @test any(l -> occursin("`a code span`", l), ls)
+        @test any(l -> endswith(l, "..."), ls)
+        @test any(l -> strip(l) == "integer(c_int) :: f", ls)
+        @test !any(l -> occursin("!<", l), ls)
     end
 
     @testset "hip runtime families (memory families / auxiliary)" begin

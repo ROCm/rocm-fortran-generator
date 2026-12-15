@@ -199,6 +199,25 @@ function emit_enum_decls(io, enums::Vector{EnumInfo},
   end
 end
 
+# A field comment as !> lines of at most `maxcol` columns. Backtick code spans stay
+# whole, as in the docstrings (a span split across lines confuses Doxygen), and a
+# word longer than a line is cut with "...".
+function field_doc_lines(indent::String, doc::AbstractString; maxcol::Int = 128) :: Vector{String}
+  prefix = indent * "!>"
+  room   = maxcol - length(prefix) - 1
+  out    = String[]
+  cur    = prefix
+  for m in eachmatch(r"``.*?``[.,;:!?]*|`[^`]*`[.,;:!?]*|\S+", doc)
+    w = length(m.match) > room ? first(m.match, room - 3) * "..." : String(m.match)
+    if cur != prefix && length(cur) + 1 + length(w) > maxcol
+      push!(out, cur); cur = prefix
+    end
+    cur *= " " * w
+  end
+  cur != prefix && push!(out, cur)
+  return out
+end
+
 # The bind(C) derived type declarations of the module's specification part.
 function emit_type_decls(io, structs::Vector{StructInfo})
   emit_struct(s) = begin
@@ -213,14 +232,7 @@ function emit_type_decls(io, structs::Vector{StructInfo})
         else
           # Too long for the line: the whole comment as a !> block above the field,
           # which Doxygen attaches to the next declaration, instead of cutting it.
-          cur = "    !>"
-          for w in split(f.doc)
-            if length(cur) + 1 + length(w) > 128 && cur != "    !>"
-              println(io, cur); cur = "    !>"
-            end
-            cur *= " " * w
-          end
-          println(io, cur)
+          foreach(l -> println(io, l), field_doc_lines("    ", f.doc))
         end
       end
       println(io, line)
