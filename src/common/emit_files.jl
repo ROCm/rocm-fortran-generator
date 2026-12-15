@@ -208,9 +208,20 @@ function emit_type_decls(io, structs::Vector{StructInfo})
       init = (s.name == "dim3" && isempty(f.dims)) ? " = 1" : ""
       line = "    $(f.ftype) :: $(f.name)$(f.dims)$(init)"
       if !isempty(f.doc)
-        budget = 128 - length(line) - length(" !< ")   # keep the line ≤ 132 (ifort-safe)
-        doc = length(f.doc) <= budget ? f.doc : (budget > 4 ? first(f.doc, budget - 3) * "..." : "")
-        isempty(doc) || (line *= " !< $(doc)")
+        if length(line) + length(" !< ") + length(f.doc) <= 128   # keep the line ≤ 132 (ifort-safe)
+          line *= " !< $(f.doc)"
+        else
+          # Too long for the line: the whole comment as a !> block above the field,
+          # which Doxygen attaches to the next declaration, instead of cutting it.
+          cur = "    !>"
+          for w in split(f.doc)
+            if length(cur) + 1 + length(w) > 128 && cur != "    !>"
+              println(io, cur); cur = "    !>"
+            end
+            cur *= " " * w
+          end
+          println(io, cur)
+        end
       end
       println(io, line)
     end
