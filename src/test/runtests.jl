@@ -439,6 +439,16 @@ overlong_fortran_lines(s::AbstractString) =
         @test all(l -> length(l) <= 128, ls)
         @test any(l -> endswith(l, "...`"), ls)
         @test all(l -> iseven(count(==('`'), l)), ls)
+        # A comment ending in a backslash gets a `%`, inline or as a !> block, so the
+        # preprocessor does not splice the field into it.
+        io = IOBuffer()
+        emit_type_decls(io, [StructInfo("bs_t", [FieldInfo("h", "integer(c_int)", "", "a \\\\"),
+                                                  FieldInfo("k", "integer(c_int)", "", "row "^40 * "\\\\")], String[])])
+        ls = split(String(take!(io)), '\n')
+        @test !any(l -> endswith(l, '\\'), ls)
+        @test any(l -> endswith(l, "h !< a \\\\%"), ls)
+        @test any(l -> startswith(lstrip(l), "!>") && endswith(l, "\\\\%"), ls)
+        @test all(l -> length(l) <= 128, ls)
     end
 
     @testset "hip runtime families (memory families / auxiliary)" begin

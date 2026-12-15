@@ -210,8 +210,11 @@ end
 # A field comment as !> lines of at most `maxcol` columns. Backtick code spans stay
 # whole, as in the docstrings (a span split across lines confuses Doxygen), and a
 # word longer than a line is cut with "...", inside its backticks for a code span.
+# A line ending in a backslash gets a `%`, as in the docstrings: hipFORT's docs build
+# runs `gfortran -E -cpp`, which would splice the next line (the field) into it.
 function field_doc_lines(indent::String, doc::AbstractString; maxcol::Int = 128) :: Vector{String}
   prefix = indent * "!>"
+  maxcol -= 1                            # room for the `%` of a trailing backslash
   room   = maxcol - length(prefix) - 1
   out    = String[]
   cur    = prefix
@@ -223,7 +226,7 @@ function field_doc_lines(indent::String, doc::AbstractString; maxcol::Int = 128)
     cur *= " " * w
   end
   cur != prefix && push!(out, cur)
-  return out
+  return [endswith(l, '\\') ? l * "%" : l for l in out]
 end
 
 # The bind(C) derived type declarations of the module's specification part.
@@ -235,8 +238,9 @@ function emit_type_decls(io, structs::Vector{StructInfo})
       init = (s.name == "dim3" && isempty(f.dims)) ? " = 1" : ""
       line = "    $(f.ftype) :: $(f.name)$(f.dims)$(init)"
       if !isempty(f.doc)
-        if length(line) + length(" !< ") + length(f.doc) <= 128   # keep the line ≤ 132 (ifort-safe)
-          line *= " !< $(f.doc)"
+        doc = endswith(f.doc, '\\') ? f.doc * "%" : f.doc   # see field_doc_lines
+        if length(line) + length(" !< ") + length(doc) <= 128   # keep the line ≤ 132 (ifort-safe)
+          line *= " !< $(doc)"
         else
           # Too long for the line: the whole comment as a !> block above the field,
           # which Doxygen attaches to the next declaration, instead of cutting it.
