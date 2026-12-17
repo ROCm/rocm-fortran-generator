@@ -420,6 +420,35 @@ overlong_fortran_lines(s::AbstractString) =
         s = String(take!(io))
         @test occursin("type, bind(c) :: hipDeviceArch_t", s)
         @test occursin("integer(c_int) :: hasGlobalInt32Atomics", s)
+
+        # A field comment too long for its line goes above the field as !> lines, each
+        # at most 128 columns, with backtick code spans whole and an overlong word cut.
+        long = "Maximum size in bytes available for this access. "^4 * "See `a code span` and " * "x"^150
+        io = IOBuffer()
+        emit_type_decls(io, [StructInfo("wrap_t", [FieldInfo("f", "integer(c_int)", "", long)], String[])])
+        ls = split(String(take!(io)), '\n')
+        @test all(l -> length(l) <= 128, ls)
+        @test any(l -> occursin("`a code span`", l), ls)
+        @test any(l -> endswith(l, "..."), ls)
+        @test any(l -> strip(l) == "integer(c_int) :: f", ls)
+        @test !any(l -> occursin("!<", l), ls)
+        # A code span longer than a line keeps its closing backtick.
+        io = IOBuffer()
+        emit_type_decls(io, [StructInfo("span_t", [FieldInfo("g", "integer(c_int)", "", "Set to `" * "y"^150 * "` here")], String[])])
+        ls = split(String(take!(io)), '\n')
+        @test all(l -> length(l) <= 128, ls)
+        @test any(l -> endswith(l, "...`"), ls)
+        @test all(l -> iseven(count(==('`'), l)), ls)
+        # A comment ending in a backslash gets a `%`, inline or as a !> block, so the
+        # preprocessor does not splice the field into it.
+        io = IOBuffer()
+        emit_type_decls(io, [StructInfo("bs_t", [FieldInfo("h", "integer(c_int)", "", "a \\\\"),
+                                                  FieldInfo("k", "integer(c_int)", "", "row "^40 * "\\\\")], String[])])
+        ls = split(String(take!(io)), '\n')
+        @test !any(l -> endswith(l, '\\'), ls)
+        @test any(l -> endswith(l, "h !< a \\\\%"), ls)
+        @test any(l -> startswith(lstrip(l), "!>") && endswith(l, "\\\\%"), ls)
+        @test all(l -> length(l) <= 128, ls)
     end
 
     @testset "hip runtime families (memory families / auxiliary)" begin

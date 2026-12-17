@@ -199,6 +199,36 @@ function emit_enum_decls(io, enums::Vector{EnumInfo},
   end
 end
 
+# `w` cut to `n` characters with "...". A code span keeps both delimiters, so the
+# shortened `span...` is still one code span.
+function shorten_doc_word(w::AbstractString, n::Int) :: String
+  d = startswith(w, "``") ? "``" : startswith(w, "`") ? "`" : ""
+  isempty(d) && return first(w, n - 3) * "..."
+  return d * first(chop(w; head = length(d), tail = 0), n - 3 - 2 * length(d)) * "..." * d
+end
+
+# A field comment as !> lines of at most `maxcol` columns. Backtick code spans stay
+# whole, as in the docstrings (a span split across lines confuses Doxygen), and a
+# word longer than a line is cut with "...", inside its backticks for a code span.
+# A line ending in a backslash gets a `%`, as in the docstrings: hipFORT's docs build
+# runs `gfortran -E -cpp`, which would splice the next line (the field) into it.
+function field_doc_lines(indent::String, doc::AbstractString; maxcol::Int = 128) :: Vector{String}
+  prefix = indent * "!>"
+  maxcol -= 1                            # room for the `%` of a trailing backslash
+  room   = maxcol - length(prefix) - 1
+  out    = String[]
+  cur    = prefix
+  for m in eachmatch(r"``.*?``[.,;:!?]*|`[^`]*`[.,;:!?]*|\S+", doc)
+    w = length(m.match) > room ? shorten_doc_word(m.match, room) : String(m.match)
+    if cur != prefix && length(cur) + 1 + length(w) > maxcol
+      push!(out, cur); cur = prefix
+    end
+    cur *= " " * w
+  end
+  cur != prefix && push!(out, cur)
+  return [endswith(l, '\\') ? l * "%" : l for l in out]
+end
+
 # The bind(C) derived type declarations of the module's specification part.
 function emit_type_decls(io, structs::Vector{StructInfo})
   emit_struct(s) = begin
@@ -208,9 +238,14 @@ function emit_type_decls(io, structs::Vector{StructInfo})
       init = (s.name == "dim3" && isempty(f.dims)) ? " = 1" : ""
       line = "    $(f.ftype) :: $(f.name)$(f.dims)$(init)"
       if !isempty(f.doc)
-        budget = 128 - length(line) - length(" !< ")   # keep the line ≤ 132 (ifort-safe)
-        doc = length(f.doc) <= budget ? f.doc : (budget > 4 ? first(f.doc, budget - 3) * "..." : "")
-        isempty(doc) || (line *= " !< $(doc)")
+        doc = endswith(f.doc, '\\') ? f.doc * "%" : f.doc   # see field_doc_lines
+        if length(line) + length(" !< ") + length(doc) <= 128   # keep the line ≤ 132 (ifort-safe)
+          line *= " !< $(doc)"
+        else
+          # Too long for the line: the whole comment as a !> block above the field,
+          # which Doxygen attaches to the next declaration, instead of cutting it.
+          foreach(l -> println(io, l), field_doc_lines("    ", f.doc))
+        end
       end
       println(io, line)
     end
