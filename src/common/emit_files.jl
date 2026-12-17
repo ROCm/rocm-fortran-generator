@@ -230,8 +230,11 @@ function field_doc_lines(indent::String, doc::AbstractString; maxcol::Int = 128)
 end
 
 # The default value of a bind(C) component, what `= {}` gives it in C. A component
-# of a derived type takes the defaults of its own type.
-function default_init(ftype::AbstractString) :: String
+# of a derived type emitted in the same module (`own`) is `T()`, the defaults of its
+# type: without it, a structure constructor would still have to give it a value.
+function default_init(ftype::AbstractString, own::AbstractSet{<:AbstractString} = Set{String}()) :: String
+  m = match(r"^type\((\w+)\)$", ftype)
+  m !== nothing && m[1] in own && return " = $(m[1])()"
   if startswith(ftype, "integer(") || startswith(ftype, "real(") || startswith(ftype, "complex(")
     return " = 0"
   elseif startswith(ftype, "logical(")
@@ -251,6 +254,7 @@ end
 # the headers define one (STRUCT_INITIALIZERS), otherwise zero or a null pointer,
 # so that a declared variable holds what C's `= {}` or the macro would give it.
 function emit_type_decls(io, structs::Vector{StructInfo})
+  own = Set(s.name for s in structs)
   emit_struct(s) = begin
     println(io, "  type, bind(c) :: $(s.name)")
     macro_inits = get(STRUCT_INITIALIZERS[], s.name, String[])
@@ -258,7 +262,7 @@ function emit_type_decls(io, structs::Vector{StructInfo})
       # dim3 components default to 1 (as in hipfort), so dim3(320) is a valid constructor.
       init = (s.name == "dim3" && isempty(f.dims)) ? " = 1" :
              (i <= length(macro_inits) && !isempty(macro_inits[i])) ? " = $(macro_inits[i])" :
-             default_init(f.ftype)
+             default_init(f.ftype, own)
       line = "    $(f.ftype) :: $(f.name)$(f.dims)$(init)"
       if !isempty(f.doc)
         doc = endswith(f.doc, '\\') ? f.doc * "%" : f.doc   # see field_doc_lines

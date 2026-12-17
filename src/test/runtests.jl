@@ -1831,6 +1831,10 @@ overlong_fortran_lines(s::AbstractString) =
             @test occursin("type(c_ptr) :: data = c_null_ptr\n", td)
             @test occursin("type(c_funptr) :: callback = c_null_funptr\n", td)
             @test occursin("tag(4) = c_null_char\n", td)
+            # A component of a derived type of the module gets the defaults of its type,
+            # so a structure constructor may leave it out.
+            @test occursin("type(init_plain_t) :: inner = init_plain_t()\n", td)
+            @test occursin("type(init_plain_t) :: items(2) = init_plain_t()\n", td)
             io = IOBuffer(); emit_enum_decls(io, EnumInfo[], macros)
             @test occursin("integer(c_int), parameter :: INIT_UNDEF_INT = -2147483647 - 1\n", String(take!(io)))
         finally

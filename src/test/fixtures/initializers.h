@@ -37,4 +37,10 @@ typedef struct {
   char tag[4];
 } init_plain_t;
 
-int init_use(init_config_t* config, init_plain_t* plain);
+typedef struct {
+  init_plain_t inner;
+  init_plain_t items[2];
+  int n;
+} init_outer_t;
+
+int init_use(init_config_t* config, init_plain_t* plain, init_outer_t* outer);
