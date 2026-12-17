@@ -317,6 +317,13 @@ call hipblasCheck(hipblasSgemv(h, HIPBLAS_OP_N, m, n, c_loc(alpha), c_loc(dA), l
 
 Without it, `alpha` and `beta` would be buffers: arrays of one element.
 
+Every component of a derived type has a default value, so a declared variable holds what
+`= {}` gives it in C: zero, `.false.`, `c_null_ptr`, `c_null_funptr` or `c_null_char`.
+A component of another derived type takes the defaults of that type, and `dim3`'s are 1.
+When the headers define an initializer macro for the type, `#define NAME { sizeof(T), ... }`,
+the defaults are the values of that macro, which Clang evaluates on the headers:
+`type(ncclConfig_t) :: config` holds what `ncclConfig_t config = NCCL_CONFIG_INITIALIZER;` holds in C.
+
 ### The metadata file
 
 | | |

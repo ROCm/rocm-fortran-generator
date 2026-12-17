@@ -182,8 +182,8 @@ function emit_enum_decls(io, enums::Vector{EnumInfo},
 
   if !isempty(fresh)
     for (nm, val) in fresh
-      if -2147483647 <= val <= 2147483647
-        println(io, "  integer(c_int), parameter :: $(nm) = $(val)")
+      if -2147483648 <= val <= 2147483647
+        println(io, "  integer(c_int), parameter :: $(nm) = $(c_int_literal(val))")
       elseif 0 < val <= 4294967295
         # An `unsigned int` flag with the top bit set (hipHostMallocNonCoherent, ...):
         # emit the same 32 bits as a signed c_int so it can be passed to the
@@ -229,13 +229,36 @@ function field_doc_lines(indent::String, doc::AbstractString; maxcol::Int = 128)
   return [endswith(l, '\\') ? l * "%" : l for l in out]
 end
 
-# The bind(C) derived type declarations of the module's specification part.
+# The default value of a bind(C) component, what `= {}` gives it in C. A component
+# of a derived type takes the defaults of its own type.
+function default_init(ftype::AbstractString) :: String
+  if startswith(ftype, "integer(") || startswith(ftype, "real(") || startswith(ftype, "complex(")
+    return " = 0"
+  elseif startswith(ftype, "logical(")
+    return " = .false."
+  elseif ftype == "type(c_ptr)"
+    return " = c_null_ptr"
+  elseif ftype == "type(c_funptr)"
+    return " = c_null_funptr"
+  elseif startswith(ftype, "character(")
+    return " = c_null_char"
+  end
+  return ""
+end
+
+# The bind(C) derived type declarations of the module's specification part. Every
+# component has a default value: the one of the type's `*_INITIALIZER` macro when
+# the headers define one (STRUCT_INITIALIZERS), otherwise zero or a null pointer,
+# so that a declared variable holds what C's `= {}` or the macro would give it.
 function emit_type_decls(io, structs::Vector{StructInfo})
   emit_struct(s) = begin
     println(io, "  type, bind(c) :: $(s.name)")
-    for f in s.fields
+    macro_inits = get(STRUCT_INITIALIZERS[], s.name, String[])
+    for (i, f) in enumerate(s.fields)
       # dim3 components default to 1 (as in hipfort), so dim3(320) is a valid constructor.
-      init = (s.name == "dim3" && isempty(f.dims)) ? " = 1" : ""
+      init = (s.name == "dim3" && isempty(f.dims)) ? " = 1" :
+             (i <= length(macro_inits) && !isempty(macro_inits[i])) ? " = $(macro_inits[i])" :
+             default_init(f.ftype)
       line = "    $(f.ftype) :: $(f.name)$(f.dims)$(init)"
       if !isempty(f.doc)
         doc = endswith(f.doc, '\\') ? f.doc * "%" : f.doc   # see field_doc_lines

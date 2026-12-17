@@ -32,6 +32,12 @@
 const BIND_NAMES = Ref(Dict{String,String}())
 bind_symbol(name::AbstractString, meta::LibMeta) = get(meta.bind_names, name, String(name))
 
+# Derived type name => Fortran default value of each component, in order, from the
+# type's `*_INITIALIZER` macro (RCCL's NCCL_CONFIG_INITIALIZER). An empty string
+# keeps the zero default of that component. Filled by run_library_generator,
+# read by emit_type_decls.
+const STRUCT_INITIALIZERS = Ref(Dict{String,Vector{String}}())
+
 # Rename each function to its forwarding-macro name (`fwd`: C symbol => macro name)
 # and record the C symbol to bind against.
 function apply_bind_renames!(funcs::Vector{FuncInfo}, fwd::Dict{String,String}) :: Vector{FuncInfo}
@@ -157,6 +163,7 @@ end
 # other's names; generate_all.jl runs each library in a process of its own anyway.
 function reset_generator_state!()
   BIND_NAMES[] = Dict{String,String}()
+  STRUCT_INITIALIZERS[] = Dict{String,Vector{String}}()
   RECORD_ALIASES[] = Dict{String,String}()
   reset_unmapped_cptr!()
   reset_func_docs!()

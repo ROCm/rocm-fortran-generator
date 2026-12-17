@@ -43,21 +43,21 @@ module mini
 
 
   type, bind(c) :: mini_float_complex
-    real(c_float) :: x
-    real(c_float) :: y
+    real(c_float) :: x = 0
+    real(c_float) :: y = 0
   end type mini_float_complex
 
   type, bind(c) :: mini_double_complex
-    real(c_double) :: x
-    real(c_double) :: y
+    real(c_double) :: x = 0
+    real(c_double) :: y = 0
   end type mini_double_complex
 
   type, bind(c) :: mini_params_t
-    integer(c_int) :: count
-    real(c_float) :: scale
-    real(c_double) :: tol
-    integer(c_int) :: dims(3)
-    integer(c_int) :: op
+    integer(c_int) :: count = 0
+    real(c_float) :: scale = 0
+    real(c_double) :: tol = 0
+    integer(c_int) :: dims(3) = 0
+    integer(c_int) :: op = 0
   end type mini_params_t
 
 
