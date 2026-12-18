@@ -379,6 +379,102 @@ function parse_checked(headers::Vector{String}, args::Vector{String})
   return ctx, tu
 end
 
+# The default value of each component of the structs that have an initializer
+# macro (collect_struct_initializers), for emit_type_decls: a scratch translation
+# unit over the same headers declares `static T x = MACRO;` for each, and Clang
+# evaluates every element of the initializer list, so `sizeof(T)`, NCCL_API_MAGIC,
+# NCCL_VERSION_CODE, INT_MIN and NULL get the values C gives them.
+function struct_initializer_values(headers::Vector{String}, args::Vector{String},
+                                   inits::Dict{String,String},
+                                   structs::Vector{StructInfo}) :: Dict{String,Vector{String}}
+  out = Dict{String,Vector{String}}()
+  bound = Dict(s.name => s for s in structs)
+  todo = [(t, m) for (t, m) in sort(collect(inits)) if haskey(bound, t)]
+  isempty(todo) && return out
+  src = joinpath(mktempdir(), "initializers.c")
+  open(src, "w") do io
+    for h in headers; println(io, "#include \"$(abspath(h))\""); end
+    for (i, (t, m)) in enumerate(todo); println(io, "static $(t) rocm_fortran_init_$(i) = $(m);"); end
+  end
+  ctx = create_context([src], copy(args))
+  tu = ctx.trans_units[1]
+  check_diagnostics(tu)
+  root = Clang.getTranslationUnitCursor(tu)
+  GC.@preserve ctx tu for c in Clang.children(root)
+    Clang.kind(c) == Clang.CXCursor_VarDecl || continue
+    m = match(r"^rocm_fortran_init_(\d+)$", Clang.spelling(c))
+    m === nothing && continue
+    t, mac = todo[parse(Int, m[1])]
+    s = bound[t]
+    list = only(k for k in Clang.children(c) if Clang.kind(k) == Clang.CXCursor_InitListExpr)
+    elems = Clang.children(list)
+    length(elems) <= length(s.fields) ||
+      error("$(mac) has $(length(elems)) values for the $(length(s.fields)) components of $(t)")
+    out[t] = [initializer_value(e, f, "$(mac) for $(t)%$(f.name)") for (e, f) in zip(elems, s.fields)]
+  end
+  return out
+end
+
+# An integer constant expression, or nothing: NULL, `((void*)0)`, is not one, so a
+# cast or parenthesis is looked through to the literal under it.
+function eval_int(e)
+  L = Clang.LibClang
+  r = L.clang_Cursor_Evaluate(e.cursor)
+  if r != C_NULL
+    v = L.clang_EvalResult_getKind(r) == L.CXEval_Int ?
+        (L.clang_EvalResult_isUnsignedInt(r) != 0 ? Int128(L.clang_EvalResult_getAsUnsigned(r)) :
+                                                    Int128(L.clang_EvalResult_getAsLongLong(r))) :
+        nothing
+    L.clang_EvalResult_dispose(r)
+    v === nothing || return v
+  end
+  kids = Clang.children(e)
+  return length(kids) == 1 ? eval_int(only(kids)) : nothing
+end
+
+function eval_float(e)
+  L = Clang.LibClang
+  r = L.clang_Cursor_Evaluate(e.cursor)
+  r == C_NULL && return nothing
+  v = L.clang_EvalResult_getKind(r) == L.CXEval_Float ? L.clang_EvalResult_getAsDouble(r) : nothing
+  L.clang_EvalResult_dispose(r)
+  return v
+end
+
+# Width in bits of the integer kinds a bind(C) component can have.
+const INT_KIND_BITS = Dict("c_int" => 32, "c_int32_t" => 32, "c_short" => 16, "c_int16_t" => 16,
+                           "c_signed_char" => 8, "c_int8_t" => 8, "c_long" => 64, "c_long_long" => 64,
+                           "c_int64_t" => 64, "c_size_t" => 64, "c_intptr_t" => 64, "c_intmax_t" => 64)
+
+# The Fortran constant for one element of an initializer list, for component `f`.
+function initializer_value(e, f::FieldInfo, what::AbstractString) :: String
+  isempty(f.dims) || error("$(what): array components are not supported")
+  m = match(r"^integer\((\w+)\)$", f.ftype)
+  if m !== nothing
+    bits = get(INT_KIND_BITS, m[1], 0)
+    bits == 0 && error("$(what): unknown integer kind $(m[1])")
+    v = eval_int(e)
+    v === nothing && error("$(what): not an integer constant")
+    # An unsigned C value (NCCL_API_MAGIC is 0xcafebeef) keeps its bits.
+    v >= Int128(2)^(bits - 1) && (v -= Int128(2)^bits)
+    bits == 32 && return c_int_literal(Int64(v))
+    bits == 64 && v == typemin(Int64) && return "-9223372036854775807_c_int64_t - 1"
+    return bits == 64 ? "$(v)_$(m[1])" : string(v)
+  end
+  m = match(r"^real\((\w+)\)$", f.ftype)
+  if m !== nothing
+    v = eval_float(e)
+    v === nothing && (i = eval_int(e); i === nothing || (v = Float64(i)))
+    v === nothing && error("$(what): not a floating-point constant")
+    return "$(v)_$(m[1])"
+  end
+  if f.ftype in ("type(c_ptr)", "type(c_funptr)")
+    eval_int(e) == 0 || error("$(what): only NULL is supported for a pointer")
+    return f.ftype == "type(c_ptr)" ? "c_null_ptr" : "c_null_funptr"
+  end
+  error("$(what): components of type $(f.ftype) are not supported")
+end
+
 # A scratch include dir whose only entry is a link to `installed`/hip.
 function hip_only_include(installed)
   dir = mktempdir()
@@ -460,7 +556,7 @@ function parse_library(dir::AbstractString, include_dir::AbstractString;
   filtered = setdiff(declared, [f.name for f in funcs])
 
   funcs = alias_function_macros!(funcs, cfg, ctx, tu, root, own_headers_of(cfg))
-  return (; cfg, headers = hdrs, funcs, filtered, ctx, tu, root)
+  return (; cfg, headers = hdrs, args, funcs, filtered, ctx, tu, root)
 end
 
 # An empty TOML array parses as Vector{Any}, which the typed keywords reject.
@@ -515,7 +611,7 @@ function run_library_generator(dir::AbstractString;
   output_dir  = length(ARGS) >= 2 ? ARGS[2] : joinpath(dir, "output")
   mkpath(output_dir)
 
-  (; cfg, funcs, ctx, tu, root) = parse_library(dir, include_dir; headers, argshook, funcfilter)
+  (; cfg, funcs, ctx, tu, root) = p = parse_library(dir, include_dir; headers, argshook, funcfilter)
 
   handles = strlist(get(cfg["library"], "opaque_handles", String[]))
   own_headers = own_headers_of(cfg)
@@ -550,6 +646,10 @@ function run_library_generator(dir::AbstractString;
   structs = GC.@preserve ctx tu collect_structs(root; skip=handles, own=own_headers,
                                                 keep=strlist(get(cfg["library"], "keep_structs", String[])))
   @info "Found $(length(structs)) derived types"
+  inits = GC.@preserve ctx tu collect_struct_initializers(root; own=own_headers)
+  STRUCT_INITIALIZERS[] = struct_initializer_values(p.headers, p.args, inits, structs)
+  isempty(STRUCT_INITIALIZERS[]) ||
+    @info "Default values from initializer macros: " * join(sort(collect(keys(STRUCT_INITIALIZERS[]))), ", ")
 
   gen_files(output_dir, cfg, funcs, enums, structs; macros=macros, aliases=aliases,
             sibling_enum_mod=sibling_enum_mod, sibling_enums=sibling_enums, uses=uses, gen_kwargs...)

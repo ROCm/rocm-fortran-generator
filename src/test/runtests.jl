@@ -430,7 +430,7 @@ overlong_fortran_lines(s::AbstractString) =
         @test all(l -> length(l) <= 128, ls)
         @test any(l -> occursin("`a code span`", l), ls)
         @test any(l -> endswith(l, "..."), ls)
-        @test any(l -> strip(l) == "integer(c_int) :: f", ls)
+        @test any(l -> strip(l) == "integer(c_int) :: f = 0", ls)
         @test !any(l -> occursin("!<", l), ls)
         # A code span longer than a line keeps its closing backtick.
         io = IOBuffer()
@@ -446,7 +446,7 @@ overlong_fortran_lines(s::AbstractString) =
                                                   FieldInfo("k", "integer(c_int)", "", "row "^40 * "\\\\")], String[])])
         ls = split(String(take!(io)), '\n')
         @test !any(l -> endswith(l, '\\'), ls)
-        @test any(l -> endswith(l, "h !< a \\\\%"), ls)
+        @test any(l -> endswith(l, "h = 0 !< a \\\\%"), ls)
         @test any(l -> startswith(lstrip(l), "!>") && endswith(l, "\\\\%"), ls)
         @test all(l -> length(l) <= 128, ls)
     end
@@ -1793,6 +1793,53 @@ overlong_fortran_lines(s::AbstractString) =
         io = IOBuffer(); emit_enum_decls(io, EnumInfo[], macros)
         es = String(take!(io))
         @test occursin("RICH_BIG", es) && occursin("c_int64_t", es)     # 64-bit macro parameter
+    end
+
+    @testset "struct defaults and initializer macros (initializers.h)" begin
+        hdr  = joinpath(@__DIR__, "fixtures", "initializers.h")
+        cfg  = Dict("general" => Dict("name" => "init"),
+                    "library" => Dict("prefix" => "init"),
+                    "clang"   => Dict("defines" => String[], "extra_include_dirs" => String[]))
+        args = make_clang_args(cfg, dirname(hdr))
+        ctx  = create_context([hdr], args)
+        tu   = ctx.trans_units[1]
+        root = Clang.getTranslationUnitCursor(tu)
+        macros  = GC.@preserve ctx tu collect_macros(root; own = ["initializers"])
+        structs = GC.@preserve ctx tu collect_structs(root; own = ["initializers"])
+        inits   = GC.@preserve ctx tu collect_struct_initializers(root; own = ["initializers"])
+        @test inits == Dict("init_config_t" => "INIT_CONFIG_INITIALIZER")
+        # INT_MIN is a #define constant that fits c_int.
+        @test Dict(macros)["INIT_UNDEF_INT"] == -2147483648
+
+        vals = struct_initializer_values([hdr], args, inits, structs)
+        @test vals["init_config_t"] ==
+              ["40_c_size_t", "-889274641", "23207", "-2147483647 - 1", "c_null_ptr", "-1.5_c_float"]
+        try
+            STRUCT_INITIALIZERS[] = vals
+            io = IOBuffer(); emit_type_decls(io, structs)
+            td = String(take!(io))
+            # Values from the macro, then zero for the component it leaves out.
+            @test occursin("integer(c_size_t) :: size = 40_c_size_t\n", td)
+            @test occursin("integer(c_int) :: magic = -889274641\n", td)
+            @test occursin("integer(c_int) :: blocking = -2147483647 - 1\n", td)
+            @test occursin("type(c_ptr) :: name = c_null_ptr\n", td)
+            @test occursin("real(c_float) :: ratio = -1.5_c_float\n", td)
+            @test occursin("integer(c_int) :: last = 0\n", td)
+            # Without a macro, what `= {}` gives in C.
+            @test occursin("integer(c_int) :: count = 0\n", td)
+            @test occursin("real(c_double) :: tol = 0\n", td)
+            @test occursin("type(c_ptr) :: data = c_null_ptr\n", td)
+            @test occursin("type(c_funptr) :: callback = c_null_funptr\n", td)
+            @test occursin("tag(4) = c_null_char\n", td)
+            # A component of a derived type of the module gets the defaults of its type,
+            # so a structure constructor may leave it out.
+            @test occursin("type(init_plain_t) :: inner = init_plain_t()\n", td)
+            @test occursin("type(init_plain_t) :: items(2) = init_plain_t()\n", td)
+            io = IOBuffer(); emit_enum_decls(io, EnumInfo[], macros)
+            @test occursin("integer(c_int), parameter :: INIT_UNDEF_INT = -2147483647 - 1\n", String(take!(io)))
+        finally
+            STRUCT_INITIALIZERS[] = Dict{String,Vector{String}}()
+        end
     end
 
     @testset "silent fallbacks now handled (fallbacks.h)" begin

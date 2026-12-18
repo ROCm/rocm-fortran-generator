@@ -281,6 +281,10 @@ function one_paren_group(items, lp, rp) :: Bool
   return depth == 0
 end
 
+# The <limits.h> macros a #define constant may be (NCCL_CONFIG_UNDEF_INT is INT_MIN).
+const C_LIMITS = Dict{String,Int64}("INT_MIN" => -2147483648, "INT_MAX" => 2147483647,
+                                    "UINT_MAX" => 4294967295)
+
 # Parse a macro body (tokens after the name) as a 64-bit integer, or nothing.
 function macro_int_value(toks::Vector{String})
   length(toks) < 2 && return nothing
@@ -297,6 +301,7 @@ function macro_int_value(toks::Vector{String})
   end
 
   lit(x) = begin
+    haskey(C_LIMITS, x) && return C_LIMITS[x]
     m = match(r"^([+-]?)(0[xX][0-9a-fA-F]+|\d+)[uUlL]*$", x)
     m === nothing && return nothing
     try
@@ -353,6 +358,22 @@ function collect_macros(root; own::Vector{String} = String[]) :: Vector{Pair{Str
     val === nothing && continue
     push!(seen, key)
     push!(out, nm => val)
+  end
+  return out
+end
+
+# Initializer macros of the form `#define NAME { sizeof(T), ... }`, the way RCCL
+# initializes its versioned config structs (NCCL_CONFIG_INITIALIZER for
+# ncclConfig_t): type name => macro name.
+function collect_struct_initializers(root; own::Vector{String} = String[]) :: Dict{String,String}
+  out = Dict{String,String}()
+  for c in Clang.children(root)
+    Clang.kind(c) == Clang.CXCursor_MacroDefinition || continue
+    owns_decl(cursor_file(c), own) || continue
+    Clang.LibClang.clang_Cursor_isMacroFunctionLike(c.cursor) != 0 && continue
+    toks = String[t.text for t in Clang.tokenize(c)]
+    length(toks) >= 6 && toks[2:4] == ["{", "sizeof", "("] && toks[6] == ")" || continue
+    out[toks[5]] = toks[1]
   end
   return out
 end
