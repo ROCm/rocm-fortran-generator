@@ -478,6 +478,10 @@ overlong_fortran_lines(s::AbstractString) =
             @test !occursin("int(size(", t)
         end
         @test occursin("hipMalloc_(cptr, size(source, kind=c_size_t)*", m)
+        # shape() returns default integers: an extent past 2^31 - 1 would wrap.
+        @test occursin("call c_f_pointer(cptr, tmp, shape=shape(source, kind=c_size_t))", m)
+        @test occursin("call c_f_pointer(cptr, tmp, shape=shape(mold, kind=c_size_t))", m)
+        @test occursin("call c_f_pointer(cptr, tmp, shape=shape(dsource, kind=c_size_t))", m)
         @test occursin("hipHostRegister_(c_loc(hostPtr(1)), size(hostPtr, kind=c_size_t)*", h)
 
         # hipFree/hipHostFree pass the pointer itself, whatever its lower bounds.
