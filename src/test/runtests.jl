@@ -507,6 +507,29 @@ overlong_fortran_lines(s::AbstractString) =
         # hipFree never takes c_loc of an unassociated pointer.
         @test occursin("if (associated(ptr)) then\n      res = hipFree_(c_loc(ptr))", m)
         @test occursin("else if (.not. guard) then\n      res = hipFree_(c_null_ptr)", m)
+        # The lower bounds of an assumed-shape dummy are always 1, so mold/source/dsource
+        # take lbounds/lbounds8 like dims/dims8, and nothing remaps from LBOUND(source).
+        @test !occursin("LBOUND(", m)
+        @test !occursin("lbounds requires dims", m)
+        @test !occursin("lbounds8 requires dims8", m)
+        @test occursin("    if (present(lbounds) .and. present(lbounds8)) ERROR STOP", m)
+        # Every family, type and rank applies the bounds after the dispatch, for
+        # every form. The remap is wrapped past 132 columns, as emit_ptr_remap does.
+        for r in HIP_GEN_RANKS
+            r == 0 && continue
+            io = IOBuffer()
+            println(io, "      call c_f_pointer(cptr, tmp, shape=dims)")
+            println(io, "    end if")
+            println(io, "    if (present(lbounds8)) then")
+            emit_ptr_remap(io, r, i -> "lbounds8($(i)):")
+            println(io, "    else if (present(lbounds)) then")
+            emit_ptr_remap(io, r, i -> "lbounds($(i)):")
+            println(io, "    else")
+            println(io, "      ptr => tmp")
+            println(io, "    end if")
+            # hipMalloc, hipMallocManaged and hipHostMalloc, one procedure per type.
+            @test count(String(take!(io)), m) == 3 * length(HIP_GEN_TYPES)
+        end
     end
 
     # A Set/Get helper as parsed from its header, and its generic with the typed
