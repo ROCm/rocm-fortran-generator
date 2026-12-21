@@ -558,6 +558,19 @@ overlong_fortran_lines(s::AbstractString) =
         io = IOBuffer(); emit_blas_aux_impls(io, :camel, "HIPBLAS_STATUS_SUCCESS")
         s = String(take!(io))
         @test occursin("hipblasSetVector_", s) && occursin("c_loc(", s)
+        # The rank-2 form passes a submatrix such as H(1:4,1:3) of H(10,10) without a
+        # copy, so lda is the column stride, 10, not size(A,1).
+        # Only with more than one column, and never on an empty array.
+        @test occursin("      if (cols > 1 .and. size(A, 1, kind=c_intptr_t) > 0 .and. size(A, 2, kind=c_intptr_t) > 1) &\n" *
+                       "        pitch = (transfer(c_loc(A(1,2)),0_c_intptr_t) - transfer(c_loc(A(1,1)),0_c_intptr_t)) / (8)", s)
+        @test occursin("      pa = c_null_ptr\n      if (size(A, kind=c_intptr_t) > 0) pa = c_loc(A(1,1))", s)
+        # A negative stride or one past huge(c_int) is passed as -1, an invalid size,
+        # never narrowed into another value.
+        @test occursin("      lda = -1\n      if (pitch >= 0 .and. pitch <= huge(lda) .and. rows <= size(A, 1, kind=c_intptr_t)) lda = int(pitch, c_int)", s)
+        # Without a column stride, a first extent past huge(c_int) is capped, not rejected.
+        @test occursin("      pitch = min(size(A, 1, kind=c_intptr_t), int(huge(lda), c_intptr_t))", s)
+        @test occursin(",pa,lda,pb,ldb", s)
+        @test !occursin("size(A,1),c_loc(B)", s)
 
         @test occursin("interface rocblas_get_matrix_async", blas_aux_generic("rocblas_get_matrix_async", :snake))
     end
