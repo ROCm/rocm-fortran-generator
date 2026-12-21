@@ -81,6 +81,18 @@ function emit_alloc_failed(io, ind::String)
   println(io, "$(ind)end if")
 end
 
+# A negative length is rejected with hipErrorInvalidValue. Two of them would
+# otherwise give a positive byte count that HIP accepts.
+function emit_negative_check(io, ind::String, cond::String)
+  println(io, "$(ind)if ($(cond)) then")
+  println(io, "$(ind)  ptr => null()")
+  println(io, "$(ind)  res = 1   ! hipErrorInvalidValue")
+  println(io, "$(ind)  return")
+  println(io, "$(ind)end if")
+end
+
+lengths_negative(r) = join(["length$(i) < 0" for i in 1:r], " .or. ")
+
 function emit_hipmalloc_impls(io)
   for (tag, ftype, bytes) in HIP_GEN_TYPES, r in HIP_GEN_RANKS,
       (suf, lenkind) in (("", "c_int"), ("_c_size_t", "c_size_t"))
@@ -96,6 +108,7 @@ function emit_hipmalloc_impls(io)
     println(io, "    integer(c_int) :: res")
     println(io, "    integer(c_size_t) :: nbytes")
     println(io, "    type(c_ptr) :: cptr")
+    emit_negative_check(io, "    ", lengths_negative(r))
     # One factor per line keeps rank 7 within the free-form 132-column limit.
     println(io, "    nbytes = $(bytes)_c_size_t")
     for i in 1:r
@@ -212,6 +225,7 @@ function emit_alloc_source_impls(io; family, rawfn, flags=false,
       println(io, "      call c_f_pointer(cptr, tmp, shape=shape(mold, kind=c_size_t))")
       emit_ptr_remap(io, r, i -> "LBOUND(mold,$(i)):")
       println(io, "    else if (present(dims8)) then")
+      emit_negative_check(io, "      ", "any(dims8 < 0)")
       println(io, "      res = $(rawfn)(cptr, product(dims8)*$(b)$(fa))")
       emit_alloc_failed(io, "      ")
       println(io, "      call c_f_pointer(cptr, tmp, shape=dims8)")
@@ -221,6 +235,7 @@ function emit_alloc_source_impls(io; family, rawfn, flags=false,
       println(io, "        ptr => tmp")
       println(io, "      end if")
       println(io, "    else if (present(dims)) then")
+      emit_negative_check(io, "      ", "any(dims < 0)")
       println(io, "      res = $(rawfn)(cptr, product(int(dims, c_size_t))*$(b)$(fa))")
       emit_alloc_failed(io, "      ")
       println(io, "      call c_f_pointer(cptr, tmp, shape=dims)")
@@ -262,6 +277,7 @@ function emit_flagged_alloc_impls(io, family::String, rawfn::String, flagdef::St
     println(io, "    type(c_ptr) :: cptr")
     println(io, "    fl = $(flagdef)")
     println(io, "    if (present(flags)) fl = flags")
+    emit_negative_check(io, "    ", lengths_negative(r))
     println(io, "    nbytes = $(bytes)_c_size_t")
     for i in 1:r
       println(io, "    nbytes = nbytes * int(length$(i), c_size_t)")

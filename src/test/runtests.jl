@@ -492,6 +492,18 @@ overlong_fortran_lines(s::AbstractString) =
         # c_f_pointer runs only on success.
         @test occursin("cptr = c_null_ptr\n    res = hipMalloc_(cptr, nbytes)\n    if (res /= 0) then\n      ptr => null()\n      return", m)
         @test !occursin("if (res == 0) res = hipMemcpy", m)
+        # A negative length fails before HIP is called, even when the product is positive.
+        for r in HIP_GEN_RANKS
+            r == 0 && continue
+            cond = join(["length$(i) < 0" for i in 1:r], " .or. ")
+            guard = "    if ($(cond)) then\n      ptr => null()\n      res = 1   ! hipErrorInvalidValue\n      return\n    end if\n    nbytes = "
+            # Three allocation families, with two length kinds per type and rank.
+            @test count(guard, m) == 3 * 2 * length(HIP_GEN_TYPES)
+        end
+        for dims in ("dims", "dims8")
+            guard = "      if (any($(dims) < 0)) then\n        ptr => null()\n        res = 1   ! hipErrorInvalidValue\n        return\n      end if\n      res = "
+            @test count(guard, m) == 3 * length(HIP_GEN_TYPES) * count(>(0), HIP_GEN_RANKS)
+        end
         # hipFree never takes c_loc of an unassociated pointer.
         @test occursin("if (associated(ptr)) then\n      res = hipFree_(c_loc(ptr))", m)
         @test occursin("else if (.not. guard) then\n      res = hipFree_(c_null_ptr)", m)
