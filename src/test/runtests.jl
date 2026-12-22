@@ -478,6 +478,10 @@ overlong_fortran_lines(s::AbstractString) =
             @test !occursin("int(size(", t)
         end
         @test occursin("hipMalloc_(cptr, size(source, kind=c_size_t)*", m)
+        # shape() returns default integers: an extent past 2^31 - 1 would wrap.
+        @test occursin("call c_f_pointer(cptr, tmp, shape=shape(source, kind=c_size_t))", m)
+        @test occursin("call c_f_pointer(cptr, tmp, shape=shape(mold, kind=c_size_t))", m)
+        @test occursin("call c_f_pointer(cptr, tmp, shape=shape(dsource, kind=c_size_t))", m)
         @test occursin("hipHostRegister_(c_loc(hostPtr(1)), size(hostPtr, kind=c_size_t)*", h)
 
         # hipFree/hipHostFree pass the pointer itself, whatever its lower bounds.
@@ -488,9 +492,44 @@ overlong_fortran_lines(s::AbstractString) =
         # c_f_pointer runs only on success.
         @test occursin("cptr = c_null_ptr\n    res = hipMalloc_(cptr, nbytes)\n    if (res /= 0) then\n      ptr => null()\n      return", m)
         @test !occursin("if (res == 0) res = hipMemcpy", m)
+        # A negative length fails before HIP is called, even when the product is positive.
+        for r in HIP_GEN_RANKS
+            r == 0 && continue
+            cond = join(["length$(i) < 0" for i in 1:r], " .or. ")
+            guard = "    if ($(cond)) then\n      ptr => null()\n      res = 1   ! hipErrorInvalidValue\n      return\n    end if\n    nbytes = "
+            # Three allocation families, with two length kinds per type and rank.
+            @test count(guard, m) == 3 * 2 * length(HIP_GEN_TYPES)
+        end
+        for dims in ("dims", "dims8")
+            guard = "      if (any($(dims) < 0)) then\n        ptr => null()\n        res = 1   ! hipErrorInvalidValue\n        return\n      end if\n      res = "
+            @test count(guard, m) == 3 * length(HIP_GEN_TYPES) * count(>(0), HIP_GEN_RANKS)
+        end
         # hipFree never takes c_loc of an unassociated pointer.
         @test occursin("if (associated(ptr)) then\n      res = hipFree_(c_loc(ptr))", m)
         @test occursin("else if (.not. guard) then\n      res = hipFree_(c_null_ptr)", m)
+        # The lower bounds of an assumed-shape dummy are always 1, so mold/source/dsource
+        # take lbounds/lbounds8 like dims/dims8, and nothing remaps from LBOUND(source).
+        @test !occursin("LBOUND(", m)
+        @test !occursin("lbounds requires dims", m)
+        @test !occursin("lbounds8 requires dims8", m)
+        @test occursin("    if (present(lbounds) .and. present(lbounds8)) ERROR STOP", m)
+        # Every family, type and rank applies the bounds after the dispatch, for
+        # every form. The remap is wrapped past 132 columns, as emit_ptr_remap does.
+        for r in HIP_GEN_RANKS
+            r == 0 && continue
+            io = IOBuffer()
+            println(io, "      call c_f_pointer(cptr, tmp, shape=dims)")
+            println(io, "    end if")
+            println(io, "    if (present(lbounds8)) then")
+            emit_ptr_remap(io, r, i -> "lbounds8($(i)):")
+            println(io, "    else if (present(lbounds)) then")
+            emit_ptr_remap(io, r, i -> "lbounds($(i)):")
+            println(io, "    else")
+            println(io, "      ptr => tmp")
+            println(io, "    end if")
+            # hipMalloc, hipMallocManaged and hipHostMalloc, one procedure per type.
+            @test count(String(take!(io)), m) == 3 * length(HIP_GEN_TYPES)
+        end
     end
 
     # A Set/Get helper as parsed from its header, and its generic with the typed
@@ -519,6 +558,19 @@ overlong_fortran_lines(s::AbstractString) =
         io = IOBuffer(); emit_blas_aux_impls(io, :camel, "HIPBLAS_STATUS_SUCCESS")
         s = String(take!(io))
         @test occursin("hipblasSetVector_", s) && occursin("c_loc(", s)
+        # The rank-2 form passes a submatrix such as H(1:4,1:3) of H(10,10) without a
+        # copy, so lda is the column stride, 10, not size(A,1).
+        # Only with more than one column, and never on an empty array.
+        @test occursin("      if (cols > 1 .and. size(A, 1, kind=c_intptr_t) > 0 .and. size(A, 2, kind=c_intptr_t) > 1) &\n" *
+                       "        pitch = (transfer(c_loc(A(1,2)),0_c_intptr_t) - transfer(c_loc(A(1,1)),0_c_intptr_t)) / (8)", s)
+        @test occursin("      pa = c_null_ptr\n      if (size(A, kind=c_intptr_t) > 0) pa = c_loc(A(1,1))", s)
+        # A negative stride or one past huge(c_int) is passed as -1, an invalid size,
+        # never narrowed into another value.
+        @test occursin("      lda = -1\n      if (pitch >= 0 .and. pitch <= huge(lda) .and. rows <= size(A, 1, kind=c_intptr_t)) lda = int(pitch, c_int)", s)
+        # Without a column stride, a first extent past huge(c_int) is capped, not rejected.
+        @test occursin("      pitch = min(size(A, 1, kind=c_intptr_t), int(huge(lda), c_intptr_t))", s)
+        @test occursin(",pa,lda,pb,ldb", s)
+        @test !occursin("size(A,1),c_loc(B)", s)
 
         @test occursin("interface rocblas_get_matrix_async", blas_aux_generic("rocblas_get_matrix_async", :snake))
     end

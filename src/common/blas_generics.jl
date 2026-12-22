@@ -102,7 +102,7 @@ function emit_blas_impls(io, fam, naming, status; assumed=false)
       println(io, "    end function")
       println(io, "")
     else
-      fullrank = sh == "full_rank"   # rank-2 form, ld inferred via size()
+      fullrank = sh == "full_rank"   # rank-2 form, ld inferred from the column stride
       dimattr = sh == "rank_0" ? "" :
                 sh == "assumed_rank" ? ",dimension(..)" :
                 fullrank ? ",dimension(:,:)" : ",dimension(:)"
@@ -114,13 +114,35 @@ function emit_blas_impls(io, fam, naming, status; assumed=false)
       println(io, "      integer(c_int),value :: rows")
       println(io, "      integer(c_int),value :: cols")
       println(io, "      $(ftype),target$(dimattr) :: A")
-      fullrank || println(io, "      integer(c_int),value :: lda")
+      println(io, "      integer(c_int)$(fullrank ? "" : ",value") :: lda")
       println(io, "      $(ftype),target$(dimattr) :: B")
-      fullrank || println(io, "      integer(c_int),value :: ldb")
+      println(io, "      integer(c_int)$(fullrank ? "" : ",value") :: ldb")
       isasync && println(io, "      type(c_ptr),value :: stream")
+      fullrank && println(io, "      type(c_ptr) :: pa, pb")
+      fullrank && println(io, "      integer(c_intptr_t) :: pitch")
       println(io, "      !")
       if fullrank
-        println(io, "      ret = $(raw)(rows,cols,$(bytes),c_loc(A),size(A,1),c_loc(B),size(B,1)$(streamarg))")
+        # A section such as H(1:4,1:3) of H(10,10) is passed without a copy, so its
+        # leading dimension is the distance between two columns, 10, not size(H,1).
+        # It is only needed with more than one column, so a single column of a
+        # section with a negative column stride still works. An empty array has no
+        # element to take the address of, and is passed as NULL. The sizes are taken
+        # in c_intptr_t, which does not wrap past 2^31 - 1 elements. Without a column
+        # stride, the leading dimension is the first extent, capped at huge(c_int).
+        # A stride that does not fit the c_int argument, negative or too large, is
+        # passed as -1, which the helper rejects as an invalid size, and so is any
+        # leading dimension when rows exceeds the first extent, since the stride of a
+        # section would otherwise let the helper go past it.
+        for (x, ld, p) in (("A", "lda", "pa"), ("B", "ldb", "pb"))
+          println(io, "      $(p) = c_null_ptr")
+          println(io, "      if (size($(x), kind=c_intptr_t) > 0) $(p) = c_loc($(x)(1,1))")
+          println(io, "      pitch = min(size($(x), 1, kind=c_intptr_t), int(huge($(ld)), c_intptr_t))")
+          println(io, "      if (cols > 1 .and. size($(x), 1, kind=c_intptr_t) > 0 .and. size($(x), 2, kind=c_intptr_t) > 1) &")
+          println(io, "        pitch = (transfer(c_loc($(x)(1,2)),0_c_intptr_t) - transfer(c_loc($(x)(1,1)),0_c_intptr_t)) / ($(bytes))")
+          println(io, "      $(ld) = -1")
+          println(io, "      if (pitch >= 0 .and. pitch <= huge($(ld)) .and. rows <= size($(x), 1, kind=c_intptr_t)) $(ld) = int(pitch, c_int)")
+        end
+        println(io, "      ret = $(raw)(rows,cols,$(bytes),pa,lda,pb,ldb$(streamarg))")
       else
         println(io, "      ret = $(raw)(rows,cols,$(bytes),c_loc(A),lda,c_loc(B),ldb$(streamarg))")
       end
