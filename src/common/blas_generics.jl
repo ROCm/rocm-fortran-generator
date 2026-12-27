@@ -132,7 +132,10 @@ function emit_blas_impls(io, fam, naming, status; assumed=false)
         # A stride that does not fit the c_int argument, negative or too large, is
         # passed as -1, which the helper rejects as an invalid size, and so is any
         # leading dimension when rows exceeds the first extent, since the stride of a
-        # section would otherwise let the helper go past it.
+        # section would otherwise let the helper go past it. A leading dimension
+        # cannot describe a section with a row stride, such as H(1:8:2,:), whose
+        # rows are not next to each other: with more than one row, it is passed as
+        # -1 unless A(2,1) follows A(1,1), so GetMatrix never writes between them.
         for (x, ld, p) in (("A", "lda", "pa"), ("B", "ldb", "pb"))
           println(io, "      $(p) = c_null_ptr")
           println(io, "      if (size($(x), kind=c_intptr_t) > 0) $(p) = c_loc($(x)(1,1))")
@@ -141,6 +144,9 @@ function emit_blas_impls(io, fam, naming, status; assumed=false)
           println(io, "        pitch = (transfer(c_loc($(x)(1,2)),0_c_intptr_t) - transfer(c_loc($(x)(1,1)),0_c_intptr_t)) / ($(bytes))")
           println(io, "      $(ld) = -1")
           println(io, "      if (pitch >= 0 .and. pitch <= huge($(ld)) .and. rows <= size($(x), 1, kind=c_intptr_t)) $(ld) = int(pitch, c_int)")
+          println(io, "      if (rows > 1 .and. size($(x), 1, kind=c_intptr_t) > 1 .and. size($(x), 2, kind=c_intptr_t) > 0) then")
+          println(io, "        if (transfer(c_loc($(x)(2,1)),0_c_intptr_t) - transfer(c_loc($(x)(1,1)),0_c_intptr_t) /= $(bytes)) $(ld) = -1")
+          println(io, "      end if")
         end
         println(io, "      ret = $(raw)(rows,cols,$(bytes),pa,lda,pb,ldb$(streamarg))")
       else
