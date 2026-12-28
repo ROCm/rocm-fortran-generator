@@ -54,3 +54,12 @@ config = "nullable"
 [ncclCommGrow]
 uniqueId = "nullable"
 config = "nullable"
+
+# A NULL config gives the defaults, NCCL_CONFIG_INITIALIZER or
+# NCCL_COLLCONFIG_INITIALIZER, as for ncclCommInitRankScalable: like every
+# argument RCCL accepts as NULL, it can be omitted.
+[ncclCommInitRankConfig]
+config = "nullable"
+
+["nccl{AllReduce,Broadcast,Reduce,AllGather,ReduceScatter,AlltoAll,Gather,Scatter}Config"]
+config = "nullable"
