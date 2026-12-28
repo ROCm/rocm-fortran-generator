@@ -103,42 +103,40 @@ end
 
 lengths_negative(r) = join(["length$(i) < 0" for i in 1:r], " .or. ")
 
-# The byte count of an allocation, computed by alloc_byte_count, a private helper of
-# the module: elem times the lengths, or -1 when the product does not fit a
-# c_size_t. A product that wrapped would allocate a few bytes for a pointer with
-# huge extents. One length per line keeps rank 7 within the 132-column limit.
+# The byte count of an allocation: the element size times each length, one at a
+# time, by alloc_byte_count, a private helper of the module, so no array
+# temporary is built for the lengths (a compiler may put one on the heap). The
+# result is -1 when the product does not fit a c_size_t: a product that wrapped
+# would allocate a few bytes for a pointer with huge extents. One length per line
+# keeps rank 7 within the 132-column limit.
 function emit_byte_count(io, ind::String, bytes, lengths::Vector{String};
                          fn="alloc_byte_count", nullify=true)
-  if length(lengths) == 1
-    println(io, "$(ind)nbytes = $(fn)($(bytes), [$(lengths[1])])")
-  else
-    println(io, "$(ind)nbytes = $(fn)($(bytes), [$(lengths[1]), &")
-    for (k, l) in enumerate(lengths[2:end])
-      println(io, "$(ind)  $(l)$(k == length(lengths) - 1 ? "])" : ", &")")
-    end
+  println(io, "$(ind)nbytes = $(bytes)")
+  for l in lengths
+    println(io, "$(ind)nbytes = $(fn)(nbytes, $(l))")
   end
   emit_negative_check(io, ind, "nbytes < 0"; nullify=nullify)
 end
 
+# nbytes times length, or -1 when nbytes is already -1 or the product does not fit
+# a c_size_t. A zero length gives 0 even after an overflow, since the whole product
+# is then 0: the result does not depend on the order of the lengths. The callers
+# have rejected negative lengths.
 function emit_alloc_byte_count(io, fn="alloc_byte_count")
-  println(io, "  pure function $(fn)(elem, lengths) result(nbytes)")
+  println(io, "  pure function $(fn)(nbytes, length) result(res)")
   println(io, "    use iso_c_binding")
   println(io, "    implicit none")
-  println(io, "    integer(c_size_t), intent(in) :: elem, lengths(:)")
-  println(io, "    integer(c_size_t) :: nbytes")
-  println(io, "    integer :: i")
-  # A zero length gives 0 bytes whatever the other lengths, which could overflow
-  # on their own. The callers have rejected negative lengths.
-  println(io, "    nbytes = 0")
-  println(io, "    if (any(lengths == 0)) return")
-  println(io, "    nbytes = elem")
-  println(io, "    do i = 1, size(lengths)")
-  println(io, "      if (lengths(i) > huge(nbytes) / max(nbytes, 1_c_size_t)) then")
-  println(io, "        nbytes = -1")
-  println(io, "        return")
-  println(io, "      end if")
-  println(io, "      nbytes = nbytes * lengths(i)")
-  println(io, "    end do")
+  println(io, "    integer(c_size_t), intent(in) :: nbytes, length")
+  println(io, "    integer(c_size_t) :: res")
+  println(io, "    if (nbytes == 0 .or. length == 0) then")
+  println(io, "      res = 0")
+  println(io, "    else if (nbytes < 0) then")
+  println(io, "      res = -1")
+  println(io, "    else if (length > huge(res) / nbytes) then")
+  println(io, "      res = -1")
+  println(io, "    else")
+  println(io, "      res = nbytes * length")
+  println(io, "    end if")
   println(io, "  end function $(fn)")
   println(io, "")
 end
@@ -246,7 +244,7 @@ function emit_alloc_source_impls(io; family, rawfn, freefn="hipFree_", flags=fal
       println(io, "    $(ftype), target, dimension($(shp)), intent(in), optional :: dsource, source, mold")
       flags && println(io, "    integer(c_int), intent(in) :: flags")
       println(io, "    integer(c_int) :: res, freed")
-      println(io, "    integer :: nOptArgs")
+      println(io, "    integer :: nOptArgs, i")
       println(io, "    integer(c_size_t) :: nbytes")
       println(io, "    type(c_ptr) :: cptr")
       println(io, "    $(ftype), pointer, dimension($(shp)) :: tmp")
@@ -276,14 +274,20 @@ function emit_alloc_source_impls(io; family, rawfn, freefn="hipFree_", flags=fal
       println(io, "      call c_f_pointer(cptr, tmp, shape=shape(mold, kind=c_size_t))")
       println(io, "    else if (present(dims8)) then")
       emit_negative_check(io, "      ", "any(dims8 < 0)")
-      println(io, "      nbytes = alloc_byte_count($(b), int(dims8, c_size_t))")
+      println(io, "      nbytes = $(b)")
+      println(io, "      do i = 1, size(dims8)")
+      println(io, "        nbytes = alloc_byte_count(nbytes, int(dims8(i), c_size_t))")
+      println(io, "      end do")
       emit_negative_check(io, "      ", "nbytes < 0")
       println(io, "      res = $(rawfn)(cptr, nbytes$(fa))")
       emit_alloc_failed(io, "      ")
       println(io, "      call c_f_pointer(cptr, tmp, shape=dims8)")
       println(io, "    else if (present(dims)) then")
       emit_negative_check(io, "      ", "any(dims < 0)")
-      println(io, "      nbytes = alloc_byte_count($(b), int(dims, c_size_t))")
+      println(io, "      nbytes = $(b)")
+      println(io, "      do i = 1, size(dims)")
+      println(io, "        nbytes = alloc_byte_count(nbytes, int(dims(i), c_size_t))")
+      println(io, "      end do")
       emit_negative_check(io, "      ", "nbytes < 0")
       println(io, "      res = $(rawfn)(cptr, nbytes$(fa))")
       emit_alloc_failed(io, "      ")
@@ -433,8 +437,11 @@ function emit_memcpy_impls(io, family::String; pitched::Bool, isasync::Bool, ass
         println(io, "      int(height,c_size_t), myKind$(stream))")
       else
         println(io, "    integer(c_size_t) :: nbytes")
-        emit_negative_check(io, "    ", "length < 0 .or. int(length, c_size_t) > huge(nbytes) / $(bytes)_c_size_t"; nullify=false)
-        println(io, "    nbytes = int(length, c_size_t) * $(bytes)_c_size_t")
+        # The element size goes through nbytes, so the check is not a division of
+        # two constants, which gfortran -Wall reports as truncated.
+        println(io, "    nbytes = $(bytes)_c_size_t")
+        emit_negative_check(io, "    ", "length < 0 .or. int(length, c_size_t) > huge(nbytes) / nbytes"; nullify=false)
+        println(io, "    nbytes = nbytes * int(length, c_size_t)")
         println(io, "    res = $(raw)(c_loc(dest$(fe)), c_loc(src$(fe)), nbytes, myKind$(stream))")
       end
       println(io, "  end function $(name)")

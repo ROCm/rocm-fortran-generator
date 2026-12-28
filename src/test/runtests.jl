@@ -485,16 +485,17 @@ overlong_fortran_lines(s::AbstractString) =
         @test occursin("hipHostRegister_(c_loc(hostPtr(1)), size(hostPtr, kind=c_size_t)*", h)
         # A negative size, or a byte count past a c_size_t, is rejected before HIP
         # gets it as a wrong unsigned size_t, in every form that takes sizes.
-        @test occursin("    if (length < 0 .or. int(length, c_size_t) > huge(nbytes) / 8_c_size_t) then\n" *
-                       "      res = 1   ! hipErrorInvalidValue\n      return\n    end if\n    nbytes = int(length, c_size_t) * 8_c_size_t", s)
+        @test occursin("    nbytes = 8_c_size_t\n    if (length < 0 .or. int(length, c_size_t) > huge(nbytes) / nbytes) then\n" *
+                       "      res = 1   ! hipErrorInvalidValue\n      return\n    end if\n    nbytes = nbytes * int(length, c_size_t)", s)
         @test occursin("    if (min(dpitch, spitch, width, height) < 0 .or. &\n" *
                        "        max(int(dpitch,c_size_t), int(spitch,c_size_t), int(width,c_size_t)) > huge(b) / b) then\n" *
                        "      res = 1   ! hipErrorInvalidValue", s)
         @test !occursin("ptr => null()", s)
         @test occursin("    if (length1 < 0 .or. length2 < 0) then\n      res = 1   ! hipErrorInvalidValue\n      return\n    end if\n" *
-                       "    nbytes = register_byte_count(8_c_size_t, [int(length1, c_size_t), &\n      int(length2, c_size_t)])\n" *
+                       "    nbytes = 8_c_size_t\n    nbytes = register_byte_count(nbytes, int(length1, c_size_t))\n" *
+                       "    nbytes = register_byte_count(nbytes, int(length2, c_size_t))\n" *
                        "    if (nbytes < 0) then\n      res = 1   ! hipErrorInvalidValue", h)
-        @test count("  pure function register_byte_count(elem, lengths) result(nbytes)", h) == 1
+        @test count("  pure function register_byte_count(nbytes, length) result(res)", h) == 1
         let io = IOBuffer()
           hiphostregister_spec(io)
           @test occursin("  private :: register_byte_count", String(take!(io)))
@@ -525,8 +526,10 @@ overlong_fortran_lines(s::AbstractString) =
             @test count(guard, m) == 3 * 2 * length(HIP_GEN_TYPES)
         end
         for dims in ("dims", "dims8")
-            guard = "      if (any($(dims) < 0)) then\n        ptr => null()\n        res = 1   ! hipErrorInvalidValue\n        return\n      end if\n      nbytes = alloc_byte_count("
+            guard = "      if (any($(dims) < 0)) then\n        ptr => null()\n        res = 1   ! hipErrorInvalidValue\n        return\n      end if\n      nbytes = "
             @test count(guard, m) == 3 * length(HIP_GEN_TYPES) * count(>(0), HIP_GEN_RANKS)
+            loop = "_c_size_t\n      do i = 1, size($(dims))\n        nbytes = alloc_byte_count(nbytes, int($(dims)(i), c_size_t))\n      end do\n"
+            @test count(loop, m) == 3 * length(HIP_GEN_TYPES) * count(>(0), HIP_GEN_RANKS)
         end
         # A byte count that does not fit a c_size_t is rejected like a negative length:
         # after the lengths of every length form, and after dims/dims8.
@@ -534,14 +537,15 @@ overlong_fortran_lines(s::AbstractString) =
         @test count("    " * overflow, m) == 3 * 2 * length(HIP_GEN_TYPES) * count(>(0), HIP_GEN_RANKS)
         @test count("      " * replace(overflow, "\n    " => "\n      ") , m) == 2 * 3 * length(HIP_GEN_TYPES) * count(>(0), HIP_GEN_RANKS)
         @test !occursin("product(dims8)", m) && !occursin("product(int(dims", m)
-        @test occursin("    nbytes = alloc_byte_count(8_c_size_t, [int(length1, c_size_t)])\n", m)
-        @test occursin("    nbytes = alloc_byte_count(8_c_size_t, [int(length1, c_size_t), &\n      int(length2, c_size_t)])\n", m)
-        @test occursin("      nbytes = alloc_byte_count(8_c_size_t, int(dims8, c_size_t))\n", m)
-        @test count("  pure function alloc_byte_count(elem, lengths) result(nbytes)", m) == 1
-        @test occursin("      if (lengths(i) > huge(nbytes) / max(nbytes, 1_c_size_t)) then\n        nbytes = -1", m)
-        # A zero length gives 0 bytes before any product is checked, so
-        # [2**61, 0] is an empty allocation, not an overflow.
-        @test occursin("    nbytes = 0\n    if (any(lengths == 0)) return\n    nbytes = elem\n", m)
+        # One length at a time, so no array temporary is built for the lengths.
+        @test occursin("    nbytes = 8_c_size_t\n    nbytes = alloc_byte_count(nbytes, int(length1, c_size_t))\n" *
+                       "    nbytes = alloc_byte_count(nbytes, int(length2, c_size_t))\n    if (nbytes < 0) then", m)
+        @test !occursin("alloc_byte_count(8_c_size_t, [", m) && !occursin("int(dims8, c_size_t)", m)
+        @test count("  pure function alloc_byte_count(nbytes, length) result(res)", m) == 1
+        # A zero length gives 0 even after an overflow, so [2**61, 0] is an empty
+        # allocation whatever the order; an overflow, once seen, stays -1.
+        @test occursin("    if (nbytes == 0 .or. length == 0) then\n      res = 0\n    else if (nbytes < 0) then\n" *
+                       "      res = -1\n    else if (length > huge(res) / nbytes) then\n      res = -1\n", m)
         let io = IOBuffer()
           hipmalloc_spec(io)
           @test occursin("  private :: alloc_byte_count", String(take!(io)))
