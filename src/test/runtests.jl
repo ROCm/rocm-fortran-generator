@@ -483,6 +483,22 @@ overlong_fortran_lines(s::AbstractString) =
         @test occursin("call c_f_pointer(cptr, tmp, shape=shape(mold, kind=c_size_t))", m)
         @test occursin("call c_f_pointer(cptr, tmp, shape=shape(dsource, kind=c_size_t))", m)
         @test occursin("hipHostRegister_(c_loc(hostPtr(1)), size(hostPtr, kind=c_size_t)*", h)
+        # A negative size, or a byte count past a c_size_t, is rejected before HIP
+        # gets it as a wrong unsigned size_t, in every form that takes sizes.
+        @test occursin("    if (length < 0 .or. int(length, c_size_t) > huge(nbytes) / 8_c_size_t) then\n" *
+                       "      res = 1   ! hipErrorInvalidValue\n      return\n    end if\n    nbytes = int(length, c_size_t) * 8_c_size_t", s)
+        @test occursin("    if (min(dpitch, spitch, width, height) < 0 .or. &\n" *
+                       "        max(int(dpitch,c_size_t), int(spitch,c_size_t), int(width,c_size_t)) > huge(b) / b) then\n" *
+                       "      res = 1   ! hipErrorInvalidValue", s)
+        @test !occursin("ptr => null()", s)
+        @test occursin("    if (length1 < 0 .or. length2 < 0) then\n      res = 1   ! hipErrorInvalidValue\n      return\n    end if\n" *
+                       "    nbytes = register_byte_count(8_c_size_t, [int(length1, c_size_t), &\n      int(length2, c_size_t)])\n" *
+                       "    if (nbytes < 0) then\n      res = 1   ! hipErrorInvalidValue", h)
+        @test count("  pure function register_byte_count(elem, lengths) result(nbytes)", h) == 1
+        let io = IOBuffer()
+          hiphostregister_spec(io)
+          @test occursin("  private :: register_byte_count", String(take!(io)))
+        end
 
         # hipFree/hipHostFree pass the pointer itself, whatever its lower bounds.
         @test occursin("res = hipFree_(c_loc(ptr))", m)
@@ -492,6 +508,14 @@ overlong_fortran_lines(s::AbstractString) =
         # c_f_pointer runs only on success.
         @test occursin("cptr = c_null_ptr\n    res = hipMalloc_(cptr, nbytes)\n    if (res /= 0) then\n      ptr => null()\n      return", m)
         @test !occursin("if (res == 0) res = hipMemcpy", m)
+        # A failed copy of source/dsource frees the allocation, with hipHostFree_ for
+        # hipHostMalloc, and leaves ptr unassociated: one check per copy, two copies
+        # per type and rank (rank 0 included) in each family.
+        ncopies = 2 * length(HIP_GEN_TYPES) * length(HIP_GEN_RANKS)
+        for (freefn, nfam) in (("hipFree_", 2), ("hipHostFree_", 1))
+          @test count("      if (res /= 0) then\n        freed = $(freefn)(cptr)\n        ptr => null()\n        return\n      end if\n", m) ==
+                nfam * ncopies
+        end
         # A negative length fails before HIP is called, even when the product is positive.
         for r in HIP_GEN_RANKS
             r == 0 && continue
@@ -501,8 +525,26 @@ overlong_fortran_lines(s::AbstractString) =
             @test count(guard, m) == 3 * 2 * length(HIP_GEN_TYPES)
         end
         for dims in ("dims", "dims8")
-            guard = "      if (any($(dims) < 0)) then\n        ptr => null()\n        res = 1   ! hipErrorInvalidValue\n        return\n      end if\n      res = "
+            guard = "      if (any($(dims) < 0)) then\n        ptr => null()\n        res = 1   ! hipErrorInvalidValue\n        return\n      end if\n      nbytes = alloc_byte_count("
             @test count(guard, m) == 3 * length(HIP_GEN_TYPES) * count(>(0), HIP_GEN_RANKS)
+        end
+        # A byte count that does not fit a c_size_t is rejected like a negative length:
+        # after the lengths of every length form, and after dims/dims8.
+        overflow = "if (nbytes < 0) then\n      ptr => null()\n      res = 1   ! hipErrorInvalidValue\n      return\n    end if\n"
+        @test count("    " * overflow, m) == 3 * 2 * length(HIP_GEN_TYPES) * count(>(0), HIP_GEN_RANKS)
+        @test count("      " * replace(overflow, "\n    " => "\n      ") , m) == 2 * 3 * length(HIP_GEN_TYPES) * count(>(0), HIP_GEN_RANKS)
+        @test !occursin("product(dims8)", m) && !occursin("product(int(dims", m)
+        @test occursin("    nbytes = alloc_byte_count(8_c_size_t, [int(length1, c_size_t)])\n", m)
+        @test occursin("    nbytes = alloc_byte_count(8_c_size_t, [int(length1, c_size_t), &\n      int(length2, c_size_t)])\n", m)
+        @test occursin("      nbytes = alloc_byte_count(8_c_size_t, int(dims8, c_size_t))\n", m)
+        @test count("  pure function alloc_byte_count(elem, lengths) result(nbytes)", m) == 1
+        @test occursin("      if (lengths(i) > huge(nbytes) / max(nbytes, 1_c_size_t)) then\n        nbytes = -1", m)
+        # A zero length gives 0 bytes before any product is checked, so
+        # [2**61, 0] is an empty allocation, not an overflow.
+        @test occursin("    nbytes = 0\n    if (any(lengths == 0)) return\n    nbytes = elem\n", m)
+        let io = IOBuffer()
+          hipmalloc_spec(io)
+          @test occursin("  private :: alloc_byte_count", String(take!(io)))
         end
         # hipFree never takes c_loc of an unassociated pointer.
         @test occursin("if (associated(ptr)) then\n      res = hipFree_(c_loc(ptr))", m)
