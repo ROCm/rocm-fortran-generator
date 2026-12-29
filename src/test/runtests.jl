@@ -615,9 +615,11 @@ overlong_fortran_lines(s::AbstractString) =
         @test occursin("      lda = -1\n      if (pitch >= 0 .and. pitch <= huge(lda) .and. rows <= size(A, 1, kind=c_intptr_t)) lda = int(pitch, c_int)", s)
         # A section with a row stride, such as H(1:8:2,:), cannot be described by a
         # leading dimension, and is rejected with more than one row.
-        @test occursin("      if (rows > 1 .and. size(A, 1, kind=c_intptr_t) > 1 .and. size(A, 2, kind=c_intptr_t) > 0) then\n" *
-                       "        if (transfer(c_loc(A(2,1)),0_c_intptr_t) - transfer(c_loc(A(1,1)),0_c_intptr_t) /= 8) lda = -1\n" *
-                       "      end if", s)
+        for (x, ld) in (("A", "lda"), ("B", "ldb"))
+          @test occursin("      if (rows > 1 .and. size($(x), 1, kind=c_intptr_t) > 1 .and. size($(x), 2, kind=c_intptr_t) > 0) then\n" *
+                         "        if (transfer(c_loc($(x)(2,1)),0_c_intptr_t) - transfer(c_loc($(x)(1,1)),0_c_intptr_t) /= 8) $(ld) = -1\n" *
+                         "      end if", s)
+        end
         # Without a column stride, a first extent past huge(c_int) is capped, not rejected.
         @test occursin("      pitch = min(size(A, 1, kind=c_intptr_t), int(huge(lda), c_intptr_t))", s)
         @test occursin(",pa,lda,pb,ldb", s)
