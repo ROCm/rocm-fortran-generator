@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: MIT
 #
 # What the rccl C header cannot express, beyond the defaults the generator
-# derives from it: one table per C function, and a key with braces names
-# several. A _64 or _spt variant without a table takes its base's. See "Fixing a
-# binding" in the generator README; `gen.sh --explain <function>` shows what
-# applies.
+# derives from it. There is one table per C function, and a key with braces
+# names several. A _64 or _spt variant without a table takes its base's. See
+# "Fixing a binding" in the generator documentation.
+# `gen.sh --explain <function>` shows what applies.
 
 format = 1
 

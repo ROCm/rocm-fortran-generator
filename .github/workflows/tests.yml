@@ -1,6 +1,6 @@
 # Unit tests and golden compile checks. They need neither ROCm nor a GPU: Clang.jl
 # ships libclang and the fixtures are self-contained. Regenerating the real
-# bindings needs the ROCm headers and stays a local check (see README.md).
+# bindings needs the ROCm headers and stays a local check (see docs/src/checks.md).
 name: Tests
 
 on:

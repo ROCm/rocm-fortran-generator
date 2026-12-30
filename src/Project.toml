@@ -1,4 +1,4 @@
-# The generator's semantic version, see "Versioning" in the README.
+# The generator's semantic version, see "Versioning" in the documentation (docs/src/project.md).
 version = "1.0.0"
 
 [deps]
