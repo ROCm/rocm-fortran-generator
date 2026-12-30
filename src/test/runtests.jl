@@ -197,6 +197,33 @@ overlong_fortran_lines(s::AbstractString) =
         write_check_routine(io, Dict("general" => Dict("name" => "zz"),
                                      "check"   => Dict("name" => "zzAssert")), String[], "ZZ_SUCCESS")
         @test occursin("subroutine zzAssert(status)", String(take!(io)))
+        # [check] nonfatal: those statuses do not stop either.
+        io = IOBuffer()
+        write_check_routine(io, Dict("general" => Dict("name" => "zz"),
+                                     "check"   => Dict("nonfatal" => ["ZZ_BUSY"])), String[], "ZZ_SUCCESS")
+        c = String(take!(io))
+        @test occursin("      ! Not a failure: ZZ_BUSY.\n      if (status /= ZZ_SUCCESS .and. status /= ZZ_BUSY) then\n", c)
+        # Too long for one line: one nonfatal status per continuation line.
+        long = ["ZZ_STATUS_OPERATION_STILL_IN_PROGRESS_$(i)" for i in 1:3]
+        io = IOBuffer()
+        write_check_routine(io, Dict("general" => Dict("name" => "zz"),
+                                     "check"   => Dict("nonfatal" => long)), String[], "ZZ_SUCCESS")
+        c = String(take!(io))
+        @test occursin("      if (status /= ZZ_SUCCESS &\n          .and. status /= $(long[1]) &\n", c)
+        @test occursin("          .and. status /= $(long[3])) then\n", c)
+        @test all(length(l) <= FORTRAN_MAX_COL for l in split(c, '\n'))
+        # Validated before anything is written: a status of the success enum only,
+        # matched case-insensitively and returned as the enum spells it.
+        zcfg(nf) = Dict("general" => Dict("name" => "zz"), "check" => Dict("nonfatal" => nf))
+        @test validate_nonfatal(zcfg(["ZZ_BUSY"]), "ZZ_SUCCESS", ["ZZ_BAD", "ZZ_BUSY"]) == ["ZZ_BUSY"]
+        @test validate_nonfatal(zcfg(["zz_busy"]), "ZZ_SUCCESS", ["ZZ_BAD", "ZZ_BUSY"]) == ["ZZ_BUSY"]
+        @test_throws ErrorException validate_nonfatal(zcfg(["ZZ_OTHER"]), "ZZ_SUCCESS", ["ZZ_BUSY"])
+        @test_throws ErrorException validate_nonfatal(zcfg(["ZZ_BUSY"]), nothing, String[])
+        @test check_nonfatal(Dict("general" => Dict("name" => "zz"))) == String[]
+        # A string, or a name that is not one, instead of a list of names.
+        for bad in ("ZZ_BUSY", ["ZZ_BUSY,ZZ_BAD"], ["ZZ BUSY"], [""], [1])
+          @test_throws ErrorException check_nonfatal(zcfg(bad))
+        end
     end
 
     @testset "hoist_scope_uses: no use of a module the module has" begin

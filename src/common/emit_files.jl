@@ -333,6 +333,52 @@ check_name_decl(names::Vector{String}) =
 # without names). A `select case` rather than a call to the library's to-string
 # function, which not every library provides. `name` is set before the
 # `select case` rather than in a `case default`, so it is set on every path.
+# [check] nonfatal: the status codes, besides the success one, that do not stop
+# the program (ncclInProgress of a non-blocking RCCL communicator).
+function check_nonfatal(cfg::Dict)
+  raw = get(get(cfg, "check", Dict()), "nonfatal", String[])
+  if !(raw isa AbstractVector) || !all(c -> c isa AbstractString && occursin(r"^\w+$", c), raw)
+    error("[check] nonfatal of $(cfg["general"]["name"]): expected a list of status names, " *
+          "such as [\"ncclInProgress\"], got $(repr(raw))")
+  end
+  return String.(raw)
+end
+
+# [check] nonfatal checked before anything is written: each status must be one
+# the check routine names (a status of the success constant's enum, so it comes
+# from the module that defines that constant). Returns the statuses as the enum
+# spells them, which the emitter uses (an enum_rename then renames them with
+# their declaration).
+function validate_nonfatal(cfg::Dict, success, check_names::Vector{String})
+  nf = check_nonfatal(cfg)
+  isempty(nf) && return nf
+  lib = cfg["general"]["name"]
+  success === nothing && error("[check] nonfatal of $(lib): the library has no success status")
+  # Fortran names are case-insensitive.
+  canon = Dict(lowercase(c) => c for c in check_names)
+  bad = [c for c in nf if !haskey(canon, lowercase(c))]
+  isempty(bad) || error("[check] nonfatal of $(lib): $(join(bad, ", ")) is not a status of the " *
+                        "enum of $(success) (an alias of another status is not either)")
+  return unique([canon[lowercase(c)] for c in nf])
+end
+
+# The `if` of a check routine: it stops on any status but the success one and the
+# nonfatal ones. Too long for one line, each nonfatal status gets its own.
+function emit_check_if(io, ind::String, success::String, nonfatal::Vector{String})
+  if !isempty(nonfatal)
+    note = "$(ind)! Not a failure: $(join(nonfatal, ", "))."
+    println(io, length(note) <= FORTRAN_MAX_COL ? note :
+                "$(ind)! Not a failure: the statuses after the first one below.")
+  end
+  conds = ["status /= $(c)" for c in [success; nonfatal]]
+  line = "$(ind)if ($(join(conds, " .and. "))) then"
+  length(line) <= FORTRAN_MAX_COL && (println(io, line); return)
+  println(io, "$(ind)if ($(conds[1]) &")
+  for (i, c) in enumerate(conds[2:end])
+    println(io, "$(ind)    .and. $(c)" * (i == length(conds) - 1 ? ") then" : " &"))
+  end
+end
+
 function emit_check_failure(io, ind::String, label::String, names::Vector{String})
   if isempty(names)
     println(io, "$(ind)write (*, *) \"$(label) ERROR: code = \", status")

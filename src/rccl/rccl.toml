@@ -16,6 +16,10 @@ file   = "rccl.h"
 # The library is RCCL, but its API and status codes keep NCCL's names.
 name    = "ncclCheck"
 success = "ncclSuccess"
+# A non-blocking communicator (ncclConfig_t%blocking = 0) returns ncclInProgress
+# from the init and collective calls until the operation completes, which the
+# caller then polls with ncclCommGetAsyncError. It is not a failure.
+nonfatal = ["ncclInProgress"]
 
 [clang]
 defines = []
