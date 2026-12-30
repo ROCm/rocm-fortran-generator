@@ -90,13 +90,14 @@ function gen_files(output_dir::String, cfg::Dict, funcs::Vector{FuncInfo},
   # The status names the check routine reports, from the sibling's enums when the
   # status is borrowed (they are then `use`d from the sibling).
   check_names = success === nothing ? String[] : status_names(vcat(enums, sibling_enums), success)
+  nonfatal = validate_nonfatal(cfg, success, check_names)
 
   # Types are emitted only if some binding references one (complex/half structs map
   # to intrinsics or c_ptr); then all of them are, so shared types are never dropped.
   emit_types = !isempty(structs) && any(refs_derived_type, funcs)
 
   content = ModuleContent(; cfg, meta, funcs, enums, structs, macros, aliases,
-                          has_enums, emit_types, success, check_names,
+                          has_enums, emit_types, success, check_names, nonfatal,
                           extra_generics, extra_wrappers)
   module_path = write_library_module(output_dir, content)
   apply_enum_rename(cfg, module_path)
@@ -135,6 +136,7 @@ Base.@kwdef struct ModuleContent
   emit_types::Bool
   success::Union{Nothing,String}           # the status success constant, if any
   check_names::Vector{String}              # the other status names, for the check routine
+  nonfatal::Vector{String}                 # [check] nonfatal, validated and as the enum spells them
   extra_generics::Union{Nothing,Function}
   extra_wrappers::Union{Nothing,Function}
 end
@@ -144,13 +146,14 @@ end
 # module path.
 function write_library_module(output_dir::String, c::ModuleContent)
   (; cfg, meta, funcs, enums, structs, macros, aliases,
-     has_enums, emit_types, success, check_names, extra_generics, extra_wrappers) = c
+     has_enums, emit_types, success, check_names, nonfatal, extra_generics, extra_wrappers) = c
   libname = cfg["general"]["name"]
   write_module_file(output_dir, libname) do io
     gen_module_file(io, cfg, meta, funcs, aliases;
                     extra_generics=extra_generics,
                     extra_wrappers=extra_wrappers,
-                    extra_uses=check_names,
+                    # A nonfatal status borrowed from a sibling is `use`d like the names.
+                    extra_uses=unique(lowercase, [check_names; nonfatal]),
                     decls = function (dio)
       has_enums && (emit_enum_decls(dio, enums, macros); println(dio, ""))
       # Sibling-owned types come from the sibling's `use`; redeclaring them
@@ -162,20 +165,21 @@ function write_library_module(output_dir::String, c::ModuleContent)
         (emit_type_decls(dio, own_structs); println(dio, ""))
     end,
     check_routine = success === nothing ? nothing :
-                    cio -> write_check_routine(cio, cfg, check_names, success))
+                    cio -> write_check_routine(cio, cfg, check_names, success; nonfatal))
   end
 end
 
 # The <lib>Check subroutine of the library module. The success constant is
 # host-associated, so no `use … only:` is needed.
-function write_check_routine(cio::IO, cfg::Dict, names::Vector{String}, success::String)
+function write_check_routine(cio::IO, cfg::Dict, names::Vector{String}, success::String;
+                             nonfatal::Vector{String} = check_nonfatal(cfg))
   libname   = cfg["general"]["name"]
   checkname = get(get(cfg, "check", Dict()), "name", "$(libname)Check")
   println(cio, "    subroutine $(checkname)(status)")
   println(cio, "      implicit none")
   println(cio, "      integer(kind($(success))) :: status")
   isempty(names) || println(cio, "      $(check_name_decl(names))")
-  println(cio, "      if (status /= $(success)) then")
+  emit_check_if(cio, "      ", success, nonfatal)
   emit_check_failure(cio, "        ", uppercase(libname), names)
   # `stop 1` is valid in both F2003 and F2008, unlike `error stop`.
   println(cio, "        stop 1")

@@ -81,6 +81,66 @@ function emit_alloc_failed(io, ind::String)
   println(io, "$(ind)end if")
 end
 
+# A failed copy of source/dsource frees the allocation it was meant to fill, so the
+# pointer is left unassociated and no memory leaks, as when the allocation fails.
+function emit_copy_failed(io, ind::String, freefn::String)
+  println(io, "$(ind)if (res /= 0) then")
+  println(io, "$(ind)  freed = $(freefn)(cptr)")
+  println(io, "$(ind)  ptr => null()")
+  println(io, "$(ind)  return")
+  println(io, "$(ind)end if")
+end
+
+# A negative length is rejected with hipErrorInvalidValue. Two of them would
+# otherwise give a positive byte count that HIP accepts.
+function emit_negative_check(io, ind::String, cond::String; nullify=true)
+  println(io, "$(ind)if ($(cond)) then")
+  nullify && println(io, "$(ind)  ptr => null()")
+  println(io, "$(ind)  res = 1   ! hipErrorInvalidValue")
+  println(io, "$(ind)  return")
+  println(io, "$(ind)end if")
+end
+
+lengths_negative(r) = join(["length$(i) < 0" for i in 1:r], " .or. ")
+
+# The byte count of an allocation: the element size times each length, one at a
+# time, by alloc_byte_count, a private helper of the module, so no array
+# temporary is built for the lengths (a compiler may put one on the heap). The
+# result is -1 when the product does not fit a c_size_t: a product that wrapped
+# would allocate a few bytes for a pointer with huge extents. One length per line
+# keeps rank 7 within the 132-column limit.
+function emit_byte_count(io, ind::String, bytes, lengths::Vector{String};
+                         fn="alloc_byte_count", nullify=true)
+  println(io, "$(ind)nbytes = $(bytes)")
+  for l in lengths
+    println(io, "$(ind)nbytes = $(fn)(nbytes, $(l))")
+  end
+  emit_negative_check(io, ind, "nbytes < 0"; nullify=nullify)
+end
+
+# nbytes times length, or -1 when nbytes is already -1 or the product does not fit
+# a c_size_t. A zero length gives 0 even after an overflow, since the whole product
+# is then 0: the result does not depend on the order of the lengths. The callers
+# have rejected negative lengths.
+function emit_alloc_byte_count(io, fn="alloc_byte_count")
+  println(io, "  pure function $(fn)(nbytes, length) result(res)")
+  println(io, "    use iso_c_binding")
+  println(io, "    implicit none")
+  println(io, "    integer(c_size_t), intent(in) :: nbytes, length")
+  println(io, "    integer(c_size_t) :: res")
+  println(io, "    if (nbytes == 0 .or. length == 0) then")
+  println(io, "      res = 0")
+  println(io, "    else if (nbytes < 0) then")
+  println(io, "      res = -1")
+  println(io, "    else if (length > huge(res) / nbytes) then")
+  println(io, "      res = -1")
+  println(io, "    else")
+  println(io, "      res = nbytes * length")
+  println(io, "    end if")
+  println(io, "  end function $(fn)")
+  println(io, "")
+end
+
 function emit_hipmalloc_impls(io)
   for (tag, ftype, bytes) in HIP_GEN_TYPES, r in HIP_GEN_RANKS,
       (suf, lenkind) in (("", "c_int"), ("_c_size_t", "c_size_t"))
@@ -96,11 +156,8 @@ function emit_hipmalloc_impls(io)
     println(io, "    integer(c_int) :: res")
     println(io, "    integer(c_size_t) :: nbytes")
     println(io, "    type(c_ptr) :: cptr")
-    # One factor per line keeps rank 7 within the free-form 132-column limit.
-    println(io, "    nbytes = $(bytes)_c_size_t")
-    for i in 1:r
-      println(io, "    nbytes = nbytes * int(length$(i), c_size_t)")
-    end
+    emit_negative_check(io, "    ", lengths_negative(r))
+    emit_byte_count(io, "    ", "$(bytes)_c_size_t", ["int(length$(i), c_size_t)" for i in 1:r])
     println(io, "    cptr = c_null_ptr")
     println(io, "    res = hipMalloc_(cptr, nbytes)")
     emit_alloc_failed(io, "    ")
@@ -129,10 +186,13 @@ end
 # arguments are dispatched by present():
 #   <fn>(ptr, dims=[, lbounds=])    <fn>(ptr, dims8=[, lbounds8=])
 #   <fn>(ptr, mold=a)   <fn>(ptr, source=a)   <fn>(ptr, dsource=a_d)
-# mold/source/dsource keep a's lower bounds; the scalar form only has source/dsource.
+# The pointer gets the lower bounds lbounds/lbounds8, or 1. An assumed-shape dummy
+# always has lower bounds 1, so mold/source/dsource cannot pass on those of a, and
+# lbounds/lbounds8 also apply to them. The scalar form only has source/dsource.
 # The copy runs only if the allocation succeeded, so an out-of-memory status is not
-# overwritten by the copy's.
-function emit_alloc_source_impls(io; family, rawfn, flags=false,
+# overwritten by the copy's. If the copy fails, the allocation is freed, the pointer
+# is left unassociated, and the copy's status is returned.
+function emit_alloc_source_impls(io; family, rawfn, freefn="hipFree_", flags=false,
                                  src_kind="hipMemcpyHostToDevice",
                                  dsrc_kind="hipMemcpyDeviceToDevice")
   fa = flags ? ", flags" : ""
@@ -146,7 +206,7 @@ function emit_alloc_source_impls(io; family, rawfn, flags=false,
       println(io, "    $(ftype), pointer, intent(inout) :: ptr")
       println(io, "    $(ftype), target, intent(in), optional :: dsource, source")
       flags && println(io, "    integer(c_int), intent(in) :: flags")
-      println(io, "    integer(c_int) :: res")
+      println(io, "    integer(c_int) :: res, freed")
       println(io, "    integer :: nOptArgs")
       println(io, "    type(c_ptr) :: cptr")
       println(io, "    cptr = c_null_ptr")
@@ -158,11 +218,13 @@ function emit_alloc_source_impls(io; family, rawfn, flags=false,
       println(io, "      res = $(rawfn)(cptr, $(b)$(fa))")
       emit_alloc_failed(io, "      ")
       println(io, "      res = hipMemcpy(cptr, c_loc(dsource), $(b), $(dsrc_kind))")
+      emit_copy_failed(io, "      ", freefn)
       println(io, "      call c_f_pointer(cptr, ptr)")
       println(io, "    else if (present(source)) then")
       println(io, "      res = $(rawfn)(cptr, $(b)$(fa))")
       emit_alloc_failed(io, "      ")
       println(io, "      res = hipMemcpy(cptr, c_loc(source), $(b), $(src_kind))")
+      emit_copy_failed(io, "      ", freefn)
       println(io, "      call c_f_pointer(cptr, ptr)")
       println(io, "    else")
       println(io, "      res = $(rawfn)(cptr, $(b)$(fa))")
@@ -181,8 +243,9 @@ function emit_alloc_source_impls(io; family, rawfn, flags=false,
       println(io, "    integer(c_int64_t), intent(in), optional :: dims8($(r)), lbounds8($(r))")
       println(io, "    $(ftype), target, dimension($(shp)), intent(in), optional :: dsource, source, mold")
       flags && println(io, "    integer(c_int), intent(in) :: flags")
-      println(io, "    integer(c_int) :: res")
-      println(io, "    integer :: nOptArgs")
+      println(io, "    integer(c_int) :: res, freed")
+      println(io, "    integer :: nOptArgs, i")
+      println(io, "    integer(c_size_t) :: nbytes")
       println(io, "    type(c_ptr) :: cptr")
       println(io, "    $(ftype), pointer, dimension($(shp)) :: tmp")
       println(io, "    cptr = c_null_ptr")
@@ -192,43 +255,50 @@ function emit_alloc_source_impls(io; family, rawfn, flags=false,
       end
       println(io, "    if (nOptArgs == 0) ERROR STOP \"$(family): specify one of dims/dims8/dsource/source/mold\"")
       println(io, "    if (nOptArgs > 1)  ERROR STOP \"$(family): specify only one of dims/dims8/dsource/source/mold\"")
-      println(io, "    if (present(lbounds8) .and. .not. present(dims8)) ERROR STOP \"$(family): lbounds8 requires dims8\"")
-      println(io, "    if (present(lbounds)  .and. .not. present(dims))  ERROR STOP \"$(family): lbounds requires dims\"")
+      println(io, "    if (present(lbounds) .and. present(lbounds8)) ERROR STOP \"$(family): specify only one of lbounds/lbounds8\"")
       println(io, "    if (present(dsource)) then")
       println(io, "      res = $(rawfn)(cptr, size(dsource, kind=c_size_t)*$(b)$(fa))")
       emit_alloc_failed(io, "      ")
       println(io, "      res = hipMemcpy(cptr, c_loc(dsource), size(dsource, kind=c_size_t)*$(b), $(dsrc_kind))")
-      println(io, "      call c_f_pointer(cptr, tmp, shape=shape(dsource))")
-      emit_ptr_remap(io, r, i -> "LBOUND(dsource,$(i)):")
+      emit_copy_failed(io, "      ", freefn)
+      println(io, "      call c_f_pointer(cptr, tmp, shape=shape(dsource, kind=c_size_t))")
       println(io, "    else if (present(source)) then")
       println(io, "      res = $(rawfn)(cptr, size(source, kind=c_size_t)*$(b)$(fa))")
       emit_alloc_failed(io, "      ")
       println(io, "      res = hipMemcpy(cptr, c_loc(source), size(source, kind=c_size_t)*$(b), $(src_kind))")
-      println(io, "      call c_f_pointer(cptr, tmp, shape=shape(source))")
-      emit_ptr_remap(io, r, i -> "LBOUND(source,$(i)):")
+      emit_copy_failed(io, "      ", freefn)
+      println(io, "      call c_f_pointer(cptr, tmp, shape=shape(source, kind=c_size_t))")
       println(io, "    else if (present(mold)) then")
       println(io, "      res = $(rawfn)(cptr, size(mold, kind=c_size_t)*$(b)$(fa))")
       emit_alloc_failed(io, "      ")
-      println(io, "      call c_f_pointer(cptr, tmp, shape=shape(mold))")
-      emit_ptr_remap(io, r, i -> "LBOUND(mold,$(i)):")
+      println(io, "      call c_f_pointer(cptr, tmp, shape=shape(mold, kind=c_size_t))")
       println(io, "    else if (present(dims8)) then")
-      println(io, "      res = $(rawfn)(cptr, product(dims8)*$(b)$(fa))")
+      emit_negative_check(io, "      ", "any(dims8 < 0)")
+      println(io, "      nbytes = $(b)")
+      println(io, "      do i = 1, size(dims8)")
+      println(io, "        nbytes = alloc_byte_count(nbytes, int(dims8(i), c_size_t))")
+      println(io, "      end do")
+      emit_negative_check(io, "      ", "nbytes < 0")
+      println(io, "      res = $(rawfn)(cptr, nbytes$(fa))")
       emit_alloc_failed(io, "      ")
       println(io, "      call c_f_pointer(cptr, tmp, shape=dims8)")
-      println(io, "      if (present(lbounds8)) then")
-      emit_ptr_remap(io, r, i -> "lbounds8($(i)):")
-      println(io, "      else")
-      println(io, "        ptr => tmp")
-      println(io, "      end if")
       println(io, "    else if (present(dims)) then")
-      println(io, "      res = $(rawfn)(cptr, product(int(dims, c_size_t))*$(b)$(fa))")
+      emit_negative_check(io, "      ", "any(dims < 0)")
+      println(io, "      nbytes = $(b)")
+      println(io, "      do i = 1, size(dims)")
+      println(io, "        nbytes = alloc_byte_count(nbytes, int(dims(i), c_size_t))")
+      println(io, "      end do")
+      emit_negative_check(io, "      ", "nbytes < 0")
+      println(io, "      res = $(rawfn)(cptr, nbytes$(fa))")
       emit_alloc_failed(io, "      ")
       println(io, "      call c_f_pointer(cptr, tmp, shape=dims)")
-      println(io, "      if (present(lbounds)) then")
+      println(io, "    end if")
+      println(io, "    if (present(lbounds8)) then")
+      emit_ptr_remap(io, r, i -> "lbounds8($(i)):")
+      println(io, "    else if (present(lbounds)) then")
       emit_ptr_remap(io, r, i -> "lbounds($(i)):")
-      println(io, "      else")
-      println(io, "        ptr => tmp")
-      println(io, "      end if")
+      println(io, "    else")
+      println(io, "      ptr => tmp")
       println(io, "    end if")
       println(io, "  end function $(name)")
       println(io, "")
@@ -238,7 +308,7 @@ end
 
 emit_hipmalloc_source_impls(io)      = emit_alloc_source_impls(io; family="hipMalloc", rawfn="hipMalloc_")
 emit_hipmallocmanaged_source_impls(io) = emit_alloc_source_impls(io; family="hipMallocManaged", rawfn="hipMallocManaged_", flags=true)
-emit_hiphostmalloc_source_impls(io)  = emit_alloc_source_impls(io; family="hipHostMalloc", rawfn="hipHostMalloc_", flags=true,
+emit_hiphostmalloc_source_impls(io)  = emit_alloc_source_impls(io; family="hipHostMalloc", rawfn="hipHostMalloc_", freefn="hipHostFree_", flags=true,
                                                                src_kind="hipMemcpyHostToHost", dsrc_kind="hipMemcpyDeviceToHost")
 
 # hipMallocManaged / hipHostMalloc length forms: `flags` is OPTIONAL and defaults
@@ -262,10 +332,8 @@ function emit_flagged_alloc_impls(io, family::String, rawfn::String, flagdef::St
     println(io, "    type(c_ptr) :: cptr")
     println(io, "    fl = $(flagdef)")
     println(io, "    if (present(flags)) fl = flags")
-    println(io, "    nbytes = $(bytes)_c_size_t")
-    for i in 1:r
-      println(io, "    nbytes = nbytes * int(length$(i), c_size_t)")
-    end
+    emit_negative_check(io, "    ", lengths_negative(r))
+    emit_byte_count(io, "    ", "$(bytes)_c_size_t", ["int(length$(i), c_size_t)" for i in 1:r])
     println(io, "    cptr = c_null_ptr")
     println(io, "    res = $(rawfn)(cptr, nbytes, fl)")
     emit_alloc_failed(io, "    ")
@@ -360,12 +428,20 @@ function emit_memcpy_impls(io, family::String; pitched::Bool, isasync::Bool, ass
       if pitched
         println(io, "    integer(c_size_t) :: b")
         println(io, "    b = $(bytes)_c_size_t")
+        # A negative size, or a byte count past a c_size_t, would reach HIP as a
+        # wrong unsigned size_t: reject it like a negative hipMalloc length.
+        emit_negative_check(io, "    ", "min(dpitch, spitch, width, height) < 0 .or. &\n" *
+          "        max(int(dpitch,c_size_t), int(spitch,c_size_t), int(width,c_size_t)) > huge(b) / b"; nullify=false)
         println(io, "    res = $(raw)(c_loc(dest$(fe)), b*int(dpitch,c_size_t), &")
         println(io, "      c_loc(src$(fe)), b*int(spitch,c_size_t), b*int(width,c_size_t), &")
         println(io, "      int(height,c_size_t), myKind$(stream))")
       else
         println(io, "    integer(c_size_t) :: nbytes")
-        println(io, "    nbytes = int(length, c_size_t) * $(bytes)_c_size_t")
+        # The element size goes through nbytes, so the check is not a division of
+        # two constants, which gfortran -Wall reports as truncated.
+        println(io, "    nbytes = $(bytes)_c_size_t")
+        emit_negative_check(io, "    ", "length < 0 .or. int(length, c_size_t) > huge(nbytes) / nbytes"; nullify=false)
+        println(io, "    nbytes = nbytes * int(length, c_size_t)")
         println(io, "    res = $(raw)(c_loc(dest$(fe)), c_loc(src$(fe)), nbytes, myKind$(stream))")
       end
       println(io, "  end function $(name)")
@@ -416,10 +492,9 @@ function emit_hiphostregister_impls(io)
       println(io, "    integer(c_int), intent(in) :: flags")
       println(io, "    integer(c_int) :: res")
       println(io, "    integer(c_size_t) :: nbytes")
-      println(io, "    nbytes = $(b)")
-      for i in 1:r
-        println(io, "    nbytes = nbytes * int(length$(i), c_size_t)")
-      end
+      emit_negative_check(io, "    ", lengths_negative(r); nullify=false)
+      emit_byte_count(io, "    ", b, ["int(length$(i), c_size_t)" for i in 1:r];
+                      fn="register_byte_count", nullify=false)
       println(io, "    res = hipHostRegister_(c_loc(hostPtr$(first_elem(r))), nbytes, flags)")
       println(io, "  end function $(name)")
       println(io, "")
@@ -609,9 +684,11 @@ function hipmalloc_spec(io)
   emit_flagged_alloc_generic(io, "hipHostMalloc")
   emit_free_generic(io, "hipFree")
   emit_free_generic(io, "hipHostFree")
+  emit_either_tier(io, o -> println(o, "  private :: alloc_byte_count"))
 end
 
 function hipmalloc_body(io)
+  emit_alloc_byte_count(io)
   emit_hipmalloc_impls(io)
   emit_hipmalloc_source_impls(io)
   emit_hipmallocmanaged_impls(io)
@@ -627,9 +704,11 @@ function hiphostregister_spec(io)
   emit_hiphostunregister_generic(io)
   emit_hiphostgetdevicepointer_generic(io)
   emit_hiphostgetflags_generic(io)
+  emit_either_tier(io, o -> println(o, "  private :: register_byte_count"))
 end
 
 function hiphostregister_body(io)
+  emit_alloc_byte_count(io, "register_byte_count")
   emit_hiphostregister_impls(io)
   emit_hiphostunregister_impls(io)
   emit_hiphostgetdevicepointer_impls(io)

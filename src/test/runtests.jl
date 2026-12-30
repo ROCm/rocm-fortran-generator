@@ -197,6 +197,33 @@ overlong_fortran_lines(s::AbstractString) =
         write_check_routine(io, Dict("general" => Dict("name" => "zz"),
                                      "check"   => Dict("name" => "zzAssert")), String[], "ZZ_SUCCESS")
         @test occursin("subroutine zzAssert(status)", String(take!(io)))
+        # [check] nonfatal: those statuses do not stop either.
+        io = IOBuffer()
+        write_check_routine(io, Dict("general" => Dict("name" => "zz"),
+                                     "check"   => Dict("nonfatal" => ["ZZ_BUSY"])), String[], "ZZ_SUCCESS")
+        c = String(take!(io))
+        @test occursin("      ! Not a failure: ZZ_BUSY.\n      if (status /= ZZ_SUCCESS .and. status /= ZZ_BUSY) then\n", c)
+        # Too long for one line: one nonfatal status per continuation line.
+        long = ["ZZ_STATUS_OPERATION_STILL_IN_PROGRESS_$(i)" for i in 1:3]
+        io = IOBuffer()
+        write_check_routine(io, Dict("general" => Dict("name" => "zz"),
+                                     "check"   => Dict("nonfatal" => long)), String[], "ZZ_SUCCESS")
+        c = String(take!(io))
+        @test occursin("      if (status /= ZZ_SUCCESS &\n          .and. status /= $(long[1]) &\n", c)
+        @test occursin("          .and. status /= $(long[3])) then\n", c)
+        @test all(length(l) <= FORTRAN_MAX_COL for l in split(c, '\n'))
+        # Validated before anything is written: a status of the success enum only,
+        # matched case-insensitively and returned as the enum spells it.
+        zcfg(nf) = Dict("general" => Dict("name" => "zz"), "check" => Dict("nonfatal" => nf))
+        @test validate_nonfatal(zcfg(["ZZ_BUSY"]), "ZZ_SUCCESS", ["ZZ_BAD", "ZZ_BUSY"]) == ["ZZ_BUSY"]
+        @test validate_nonfatal(zcfg(["zz_busy"]), "ZZ_SUCCESS", ["ZZ_BAD", "ZZ_BUSY"]) == ["ZZ_BUSY"]
+        @test_throws ErrorException validate_nonfatal(zcfg(["ZZ_OTHER"]), "ZZ_SUCCESS", ["ZZ_BUSY"])
+        @test_throws ErrorException validate_nonfatal(zcfg(["ZZ_BUSY"]), nothing, String[])
+        @test check_nonfatal(Dict("general" => Dict("name" => "zz"))) == String[]
+        # A string, or a name that is not one, instead of a list of names.
+        for bad in ("ZZ_BUSY", ["ZZ_BUSY,ZZ_BAD"], ["ZZ BUSY"], [""], [1])
+          @test_throws ErrorException check_nonfatal(zcfg(bad))
+        end
     end
 
     @testset "hoist_scope_uses: no use of a module the module has" begin
@@ -478,7 +505,28 @@ overlong_fortran_lines(s::AbstractString) =
             @test !occursin("int(size(", t)
         end
         @test occursin("hipMalloc_(cptr, size(source, kind=c_size_t)*", m)
+        # shape() returns default integers: an extent past 2^31 - 1 would wrap.
+        @test occursin("call c_f_pointer(cptr, tmp, shape=shape(source, kind=c_size_t))", m)
+        @test occursin("call c_f_pointer(cptr, tmp, shape=shape(mold, kind=c_size_t))", m)
+        @test occursin("call c_f_pointer(cptr, tmp, shape=shape(dsource, kind=c_size_t))", m)
         @test occursin("hipHostRegister_(c_loc(hostPtr(1)), size(hostPtr, kind=c_size_t)*", h)
+        # A negative size, or a byte count past a c_size_t, is rejected before HIP
+        # gets it as a wrong unsigned size_t, in every form that takes sizes.
+        @test occursin("    nbytes = 8_c_size_t\n    if (length < 0 .or. int(length, c_size_t) > huge(nbytes) / nbytes) then\n" *
+                       "      res = 1   ! hipErrorInvalidValue\n      return\n    end if\n    nbytes = nbytes * int(length, c_size_t)", s)
+        @test occursin("    if (min(dpitch, spitch, width, height) < 0 .or. &\n" *
+                       "        max(int(dpitch,c_size_t), int(spitch,c_size_t), int(width,c_size_t)) > huge(b) / b) then\n" *
+                       "      res = 1   ! hipErrorInvalidValue", s)
+        @test !occursin("ptr => null()", s)
+        @test occursin("    if (length1 < 0 .or. length2 < 0) then\n      res = 1   ! hipErrorInvalidValue\n      return\n    end if\n" *
+                       "    nbytes = 8_c_size_t\n    nbytes = register_byte_count(nbytes, int(length1, c_size_t))\n" *
+                       "    nbytes = register_byte_count(nbytes, int(length2, c_size_t))\n" *
+                       "    if (nbytes < 0) then\n      res = 1   ! hipErrorInvalidValue", h)
+        @test count("  pure function register_byte_count(nbytes, length) result(res)", h) == 1
+        let io = IOBuffer()
+          hiphostregister_spec(io)
+          @test occursin("  private :: register_byte_count", String(take!(io)))
+        end
 
         # hipFree/hipHostFree pass the pointer itself, whatever its lower bounds.
         @test occursin("res = hipFree_(c_loc(ptr))", m)
@@ -488,9 +536,73 @@ overlong_fortran_lines(s::AbstractString) =
         # c_f_pointer runs only on success.
         @test occursin("cptr = c_null_ptr\n    res = hipMalloc_(cptr, nbytes)\n    if (res /= 0) then\n      ptr => null()\n      return", m)
         @test !occursin("if (res == 0) res = hipMemcpy", m)
+        # A failed copy of source/dsource frees the allocation, with hipHostFree_ for
+        # hipHostMalloc, and leaves ptr unassociated: one check per copy, two copies
+        # per type and rank (rank 0 included) in each family.
+        ncopies = 2 * length(HIP_GEN_TYPES) * length(HIP_GEN_RANKS)
+        for (freefn, nfam) in (("hipFree_", 2), ("hipHostFree_", 1))
+          @test count("      if (res /= 0) then\n        freed = $(freefn)(cptr)\n        ptr => null()\n        return\n      end if\n", m) ==
+                nfam * ncopies
+        end
+        # A negative length fails before HIP is called, even when the product is positive.
+        for r in HIP_GEN_RANKS
+            r == 0 && continue
+            cond = join(["length$(i) < 0" for i in 1:r], " .or. ")
+            guard = "    if ($(cond)) then\n      ptr => null()\n      res = 1   ! hipErrorInvalidValue\n      return\n    end if\n    nbytes = "
+            # Three allocation families, with two length kinds per type and rank.
+            @test count(guard, m) == 3 * 2 * length(HIP_GEN_TYPES)
+        end
+        for dims in ("dims", "dims8")
+            guard = "      if (any($(dims) < 0)) then\n        ptr => null()\n        res = 1   ! hipErrorInvalidValue\n        return\n      end if\n      nbytes = "
+            @test count(guard, m) == 3 * length(HIP_GEN_TYPES) * count(>(0), HIP_GEN_RANKS)
+            loop = "_c_size_t\n      do i = 1, size($(dims))\n        nbytes = alloc_byte_count(nbytes, int($(dims)(i), c_size_t))\n      end do\n"
+            @test count(loop, m) == 3 * length(HIP_GEN_TYPES) * count(>(0), HIP_GEN_RANKS)
+        end
+        # A byte count that does not fit a c_size_t is rejected like a negative length:
+        # after the lengths of every length form, and after dims/dims8.
+        overflow = "if (nbytes < 0) then\n      ptr => null()\n      res = 1   ! hipErrorInvalidValue\n      return\n    end if\n"
+        @test count("    " * overflow, m) == 3 * 2 * length(HIP_GEN_TYPES) * count(>(0), HIP_GEN_RANKS)
+        @test count("      " * replace(overflow, "\n    " => "\n      ") , m) == 2 * 3 * length(HIP_GEN_TYPES) * count(>(0), HIP_GEN_RANKS)
+        @test !occursin("product(dims8)", m) && !occursin("product(int(dims", m)
+        # One length at a time, so no array temporary is built for the lengths.
+        @test occursin("    nbytes = 8_c_size_t\n    nbytes = alloc_byte_count(nbytes, int(length1, c_size_t))\n" *
+                       "    nbytes = alloc_byte_count(nbytes, int(length2, c_size_t))\n    if (nbytes < 0) then", m)
+        @test !occursin("alloc_byte_count(8_c_size_t, [", m) && !occursin("int(dims8, c_size_t)", m)
+        @test count("  pure function alloc_byte_count(nbytes, length) result(res)", m) == 1
+        # A zero length gives 0 even after an overflow, so [2**61, 0] is an empty
+        # allocation whatever the order; an overflow, once seen, stays -1.
+        @test occursin("    if (nbytes == 0 .or. length == 0) then\n      res = 0\n    else if (nbytes < 0) then\n" *
+                       "      res = -1\n    else if (length > huge(res) / nbytes) then\n      res = -1\n", m)
+        let io = IOBuffer()
+          hipmalloc_spec(io)
+          @test occursin("  private :: alloc_byte_count", String(take!(io)))
+        end
         # hipFree never takes c_loc of an unassociated pointer.
         @test occursin("if (associated(ptr)) then\n      res = hipFree_(c_loc(ptr))", m)
         @test occursin("else if (.not. guard) then\n      res = hipFree_(c_null_ptr)", m)
+        # The lower bounds of an assumed-shape dummy are always 1, so mold/source/dsource
+        # take lbounds/lbounds8 like dims/dims8, and nothing remaps from LBOUND(source).
+        @test !occursin("LBOUND(", m)
+        @test !occursin("lbounds requires dims", m)
+        @test !occursin("lbounds8 requires dims8", m)
+        @test occursin("    if (present(lbounds) .and. present(lbounds8)) ERROR STOP", m)
+        # Every family, type and rank applies the bounds after the dispatch, for
+        # every form. The remap is wrapped past 132 columns, as emit_ptr_remap does.
+        for r in HIP_GEN_RANKS
+            r == 0 && continue
+            io = IOBuffer()
+            println(io, "      call c_f_pointer(cptr, tmp, shape=dims)")
+            println(io, "    end if")
+            println(io, "    if (present(lbounds8)) then")
+            emit_ptr_remap(io, r, i -> "lbounds8($(i)):")
+            println(io, "    else if (present(lbounds)) then")
+            emit_ptr_remap(io, r, i -> "lbounds($(i)):")
+            println(io, "    else")
+            println(io, "      ptr => tmp")
+            println(io, "    end if")
+            # hipMalloc, hipMallocManaged and hipHostMalloc, one procedure per type.
+            @test count(String(take!(io)), m) == 3 * length(HIP_GEN_TYPES)
+        end
     end
 
     # A Set/Get helper as parsed from its header, and its generic with the typed
@@ -519,6 +631,26 @@ overlong_fortran_lines(s::AbstractString) =
         io = IOBuffer(); emit_blas_aux_impls(io, :camel, "HIPBLAS_STATUS_SUCCESS")
         s = String(take!(io))
         @test occursin("hipblasSetVector_", s) && occursin("c_loc(", s)
+        # The rank-2 form passes a submatrix such as H(1:4,1:3) of H(10,10) without a
+        # copy, so lda is the column stride, 10, not size(A,1).
+        # Only with more than one column, and never on an empty array.
+        @test occursin("      if (cols > 1 .and. size(A, 1, kind=c_intptr_t) > 0 .and. size(A, 2, kind=c_intptr_t) > 1) &\n" *
+                       "        pitch = (transfer(c_loc(A(1,2)),0_c_intptr_t) - transfer(c_loc(A(1,1)),0_c_intptr_t)) / (8)", s)
+        @test occursin("      pa = c_null_ptr\n      if (size(A, kind=c_intptr_t) > 0) pa = c_loc(A(1,1))", s)
+        # A negative stride or one past huge(c_int) is passed as -1, an invalid size,
+        # never narrowed into another value.
+        @test occursin("      lda = -1\n      if (pitch >= 0 .and. pitch <= huge(lda) .and. rows <= size(A, 1, kind=c_intptr_t)) lda = int(pitch, c_int)", s)
+        # A section with a row stride, such as H(1:8:2,:), cannot be described by a
+        # leading dimension, and is rejected with more than one row.
+        for (x, ld) in (("A", "lda"), ("B", "ldb"))
+          @test occursin("      if (rows > 1 .and. size($(x), 1, kind=c_intptr_t) > 1 .and. size($(x), 2, kind=c_intptr_t) > 0) then\n" *
+                         "        if (transfer(c_loc($(x)(2,1)),0_c_intptr_t) - transfer(c_loc($(x)(1,1)),0_c_intptr_t) /= 8) $(ld) = -1\n" *
+                         "      end if", s)
+        end
+        # Without a column stride, a first extent past huge(c_int) is capped, not rejected.
+        @test occursin("      pitch = min(size(A, 1, kind=c_intptr_t), int(huge(lda), c_intptr_t))", s)
+        @test occursin(",pa,lda,pb,ldb", s)
+        @test !occursin("size(A,1),c_loc(B)", s)
 
         @test occursin("interface rocblas_get_matrix_async", blas_aux_generic("rocblas_get_matrix_async", :snake))
     end
