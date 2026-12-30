@@ -32,8 +32,8 @@ Security issues follow [SECURITY.md](SECURITY.md) instead.
   not from a personal fork, so the ROCm organization's security checks apply before anything is pushed.
 - Run the unit tests before submitting:
   `julia --project=src src/test/runtests.jl`.
-  A change to the generated output should also pass the [checks](README.md#checks).
-- Most binding fixes are a one-line change to a library's metadata file, `metadata/<lib>.toml`;
-  see [Fixing a binding](README.md#fixing-a-binding).
+  A change to the generated output should also pass the [checks](https://rocm.github.io/rocm-fortran-generator/checks/).
+- Most binding fixes are a one-line change to a library's metadata file, `metadata/<lib>.toml`.
+  See [Fixing a binding](https://rocm.github.io/rocm-fortran-generator/fixing-a-binding/).
 - Every pull request needs an approving review from a code owner
   ([.github/CODEOWNERS](.github/CODEOWNERS)) before it is merged.
